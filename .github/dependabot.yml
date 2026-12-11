@@ -10,6 +10,10 @@ updates:
       day: "monday"
       time: "19:00"
       timezone: "Europe/Vienna"
+    # Wait a week before proposing a new version, so a compromised release
+    # is likely to be caught and pulled first. Security updates skip this.
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types:
@@ -35,6 +39,10 @@ updates:
       day: "monday"
       time: "19:00"
       timezone: "Europe/Vienna"
+    # Wait a week before proposing a new version, so a compromised release
+    # is likely to be caught and pulled first. Security updates skip this.
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types:
@@ -61,6 +69,10 @@ updates:
       day: "monday"
       time: "19:00"
       timezone: "Europe/Vienna"
+    # Wait a week before proposing a new version, so a compromised release
+    # is likely to be caught and pulled first. Security updates skip this.
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types:
@@ -80,6 +92,10 @@ updates:
       day: "monday"
       time: "19:00"
       timezone: "Europe/Vienna"
+    # Wait a week before proposing a new version, so a compromised release
+    # is likely to be caught and pulled first. Security updates skip this.
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types:
