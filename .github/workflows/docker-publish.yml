@@ -23,13 +23,50 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  release:
+    name: Find latest release
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Find latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  # The rebuild brings in new Alpine packages, so the release only gets
+  # republished if the full CI passes on them.
+  test-release:
+    name: Test release
+    needs: release
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.release.outputs.tag }}
+    permissions:
+      contents: read
+      packages: read
+    secrets: inherit
+
   build-and-push:
     name: Build and Push Docker Image
+    needs: [release, test-release]
+    # Push, tag and pull-request runs skip the release jobs; a rebuild needs
+    # both to pass.
+    if: >-
+      !cancelled() &&
+      (needs.release.result == 'skipped' ||
+       (needs.release.result == 'success' && needs.test-release.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       digest: ${{ steps.push.outputs.digest }}
-      release: ${{ steps.release.outputs.tag }}
     permissions:
       contents: read
       packages: write
@@ -37,23 +74,14 @@ jobs:
       id-token: write
 
     steps:
-      - name: Find latest release
-        id: release
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          ref: ${{ steps.release.outputs.tag }}
+          ref: ${{ needs.release.outputs.tag }}
 
       - name: Find release commit
         id: commit
-        if: steps.release.outputs.tag != ''
+        if: needs.release.outputs.tag != ''
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
@@ -75,11 +103,11 @@ jobs:
           # A release rebuild only republishes that release's semver tags; it
           # must not move the branch or sha tags of the commit it runs on.
           tags: |
-            type=ref,event=branch,enable=${{ steps.release.outputs.tag == '' }}
-            type=semver,pattern={{version}},value=${{ steps.release.outputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ steps.release.outputs.tag }}
-            type=semver,pattern={{major}},value=${{ steps.release.outputs.tag }}
-            type=sha,prefix=,suffix=,format=short,enable=${{ steps.release.outputs.tag == '' }}
+            type=ref,event=branch,enable=${{ needs.release.outputs.tag == '' }}
+            type=semver,pattern={{version}},value=${{ needs.release.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release.outputs.tag }}
+            type=semver,pattern={{major}},value=${{ needs.release.outputs.tag }}
+            type=sha,prefix=,suffix=,format=short,enable=${{ needs.release.outputs.tag == '' }}
           labels: |
             ${{ steps.commit.outputs.sha && format('org.opencontainers.image.revision={0}', steps.commit.outputs.sha) || '' }}
 
@@ -93,8 +121,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # The cached apk layer would keep the old packages, so a release
           # rebuild pulls the base image and builds every layer anew.
-          pull: ${{ steps.release.outputs.tag != '' }}
-          no-cache: ${{ steps.release.outputs.tag != '' }}
+          pull: ${{ needs.release.outputs.tag != '' }}
+          no-cache: ${{ needs.release.outputs.tag != '' }}
           cache-from: type=gha
           # Dependabot and fork pull requests run with a read-only token, and
           # writing the cache then fails the build.
@@ -116,8 +144,11 @@ jobs:
 
   source-notices:
     name: Attach release source notices
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || needs.build-and-push.outputs.release != ''
-    needs: build-and-push
+    needs: [release, build-and-push]
+    if: >-
+      !cancelled() && needs.build-and-push.result == 'success' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       needs.release.outputs.tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -135,7 +166,7 @@ jobs:
       - name: Name source notice
         id: notice
         env:
-          REBUILT: ${{ needs.build-and-push.outputs.release }}
+          REBUILT: ${{ needs.release.outputs.tag }}
           IMAGE_DIGEST: ${{ needs.build-and-push.outputs.digest }}
         run: |
           tag="${REBUILT:-$GITHUB_REF_NAME}"
