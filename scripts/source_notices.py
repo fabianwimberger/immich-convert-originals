@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 ARCHITECTURES = ("amd64", "arm64")
 APORTS = "alpinelinux/aports"
-SVT_AV1 = "https://gitlab.com/AOMediaCodec/SVT-AV1/-/raw"
+SVT_AV1 = "https://raw.githubusercontent.com/AOMediaCodec/SVT-AV1"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 COPYLEFT = re.compile(r"(?<![\w-])(?:A?GPL|LGPL)(?:-\d|[+ )]|$)", re.I)
 
