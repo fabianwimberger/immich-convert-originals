@@ -13,14 +13,56 @@ on:
       - 'scripts/source_notices.py'
       - 'backend/**'
       - 'frontend/**'
+  # Rebuild the latest release so its image picks up Alpine security fixes.
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  release:
+    name: Find latest release
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Find latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  # The rebuild brings in new Alpine packages, so the release only gets
+  # republished if the full CI passes on them.
+  test-release:
+    name: Test release
+    needs: release
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.release.outputs.tag }}
+    permissions:
+      contents: read
+      packages: read
+    secrets: inherit
+
   build-and-push:
     name: Build and Push Docker Image
+    needs: [release, test-release]
+    # Push, tag and pull-request runs skip the release jobs; a rebuild needs
+    # both to pass.
+    if: >-
+      !cancelled() &&
+      (needs.release.result == 'skipped' ||
+       (needs.release.result == 'success' && needs.test-release.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -34,6 +76,13 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: Find release commit
+        id: commit
+        if: needs.release.outputs.tag != ''
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -51,12 +100,16 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # A release rebuild only republishes that release's semver tags; it
+          # must not move the branch or sha tags of the commit it runs on.
           tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=sha,prefix=,suffix=,format=short
+            type=ref,event=branch,enable=${{ needs.release.outputs.tag == '' }}
+            type=semver,pattern={{version}},value=${{ needs.release.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release.outputs.tag }}
+            type=semver,pattern={{major}},value=${{ needs.release.outputs.tag }}
+            type=sha,prefix=,suffix=,format=short,enable=${{ needs.release.outputs.tag == '' }}
+          labels: |
+            ${{ steps.commit.outputs.sha && format('org.opencontainers.image.revision={0}', steps.commit.outputs.sha) || '' }}
 
       - name: Build and push Docker image
         id: push
@@ -66,6 +119,10 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # The cached apk layer would keep the old packages, so a release
+          # rebuild pulls the base image and builds every layer anew.
+          pull: ${{ needs.release.outputs.tag != '' }}
+          no-cache: ${{ needs.release.outputs.tag != '' }}
           cache-from: type=gha
           # Dependabot and fork pull requests run with a read-only token, and
           # writing the cache then fails the build.
@@ -87,8 +144,11 @@ jobs:
 
   source-notices:
     name: Attach release source notices
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build-and-push
+    needs: [release, build-and-push]
+    if: >-
+      !cancelled() && needs.build-and-push.result == 'success' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       needs.release.outputs.tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -101,28 +161,47 @@ jobs:
 
       - uses: docker/setup-buildx-action@v4
 
+      # A rebuilt image has newer packages, so it gets its own notice, named
+      # after its digest, next to the notices of the earlier images.
+      - name: Name source notice
+        id: notice
+        env:
+          REBUILT: ${{ needs.release.outputs.tag }}
+          IMAGE_DIGEST: ${{ needs.build-and-push.outputs.digest }}
+        run: |
+          tag="${REBUILT:-$GITHUB_REF_NAME}"
+          name="${GITHUB_REPOSITORY#*/}-$tag"
+          if [[ -n "$REBUILT" ]]; then
+            digest="${IMAGE_DIGEST#sha256:}"
+            name="$name-${digest:0:12}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "file=$name-source-notices.md" >> "$GITHUB_OUTPUT"
+
       - name: Generate source notices
         env:
           IMAGE_DIGEST: ${{ needs.build-and-push.outputs.digest }}
+          TAG: ${{ steps.notice.outputs.tag }}
+          NOTICE: ${{ steps.notice.outputs.file }}
         run: |
-          python3 scripts/source_notices.py "$REGISTRY/$IMAGE_NAME@$IMAGE_DIGEST" "$GITHUB_REF_NAME" \
-            "${GITHUB_REPOSITORY#*/}-$GITHUB_REF_NAME-source-notices.md"
+          python3 scripts/source_notices.py "$REGISTRY/$IMAGE_NAME@$IMAGE_DIGEST" "$TAG" "$NOTICE"
 
       - name: Attach to release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.notice.outputs.tag }}
+          NOTICE: ${{ steps.notice.outputs.file }}
         run: |
-          notice="${GITHUB_REPOSITORY#*/}-$GITHUB_REF_NAME-source-notices.md"
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            if gh release create "$GITHUB_REF_NAME" "$notice" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes ""; then
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if gh release create "$TAG" "$NOTICE" --draft --verify-tag --title "$TAG" --notes ""; then
               exit 0
             fi
           fi
-          assets=$(gh release view "$GITHUB_REF_NAME" --json assets)
-          digest=$(jq -r --arg notice "$notice" '.assets[] | select(.name == $notice) | .digest' <<<"$assets")
+          assets=$(gh release view "$TAG" --json assets)
+          digest=$(jq -r --arg notice "$NOTICE" '.assets[] | select(.name == $notice) | .digest' <<<"$assets")
           if [[ -z "$digest" ]]; then
-            gh release upload "$GITHUB_REF_NAME" "$notice"
-          elif [[ "$digest" != "sha256:$(sha256sum "$notice" | cut -d ' ' -f 1)" ]]; then
-            echo "The existing source notice differs from $notice" >&2
+            gh release upload "$TAG" "$NOTICE"
+          elif [[ "$digest" != "sha256:$(sha256sum "$NOTICE" | cut -d ' ' -f 1)" ]]; then
+            echo "The existing source notice differs from $NOTICE" >&2
             exit 1
           fi

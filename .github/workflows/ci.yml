@@ -7,6 +7,14 @@ on:
     branches: [main, develop]
   schedule:
     - cron: "0 6 * * 1"
+  # Docker Publish runs these checks on a release tag before it republishes
+  # that release's image.
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to check out and test
+        type: string
+        default: ""
 
 env:
   PYTHON_VERSION: "3.14"
@@ -23,6 +31,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -62,6 +72,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -91,6 +103,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Build Docker image
         run: docker build -t immich-convert-originals:test .
@@ -114,6 +128,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Pick free port
         id: port
@@ -191,6 +207,15 @@ jobs:
             immich-convert-test-runner \
             pytest -m integration -v --no-cov
 
+      # The unit test job's Ubuntu runner has no ffmpeg, so these tests skip
+      # there; the runner image has the same Alpine ffmpeg as the release image.
+      - name: Run real-ffmpeg tests
+        run: |
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            immich-convert-test-runner \
+            pytest backend/tests/test_transcode_video_e2e.py -v --no-cov -p no:cacheprovider
+
       - name: Tear down stack
         if: always()
         env:
@@ -204,7 +229,7 @@ jobs:
   integration-release:
     name: Integration Tests (Immich :release)
     # Surface API drift against the latest Immich release without blocking PRs.
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' && !inputs.ref
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -213,6 +238,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Pick free port
         id: port
