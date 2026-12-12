@@ -126,3 +126,26 @@ jobs:
             echo "The existing source notice differs from $notice" >&2
             exit 1
           fi
+
+      - name: Verify release source notices
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notice="${GITHUB_REPOSITORY#*/}-$GITHUB_REF_NAME-source-notices.md"
+          test -s "$notice"
+          for expected in '| [ffmpeg](' '| [libheif](' '## SVT-AV1 ' '### PATENTS.md'; do
+            if ! grep -Fq "$expected" "$notice"; then
+              echo "Generated source notices are missing required section: $expected" >&2
+              exit 1
+            fi
+          done
+          release=$(gh release view "$GITHUB_REF_NAME" --json isDraft,assets)
+          if [[ "$(jq -r '.isDraft' <<<"$release")" != "false" ]]; then
+            echo "Release $GITHUB_REF_NAME is still a draft; publish it and re-run this job" >&2
+            exit 1
+          fi
+          digest=$(jq -r --arg notice "$notice" '.assets[] | select(.name == $notice) | .digest' <<<"$release")
+          if [[ -z "$digest" || "$digest" != "sha256:$(sha256sum "$notice" | cut -d ' ' -f 1)" ]]; then
+            echo "Release $GITHUB_REF_NAME is missing the matching $notice asset" >&2
+            exit 1
+          fi

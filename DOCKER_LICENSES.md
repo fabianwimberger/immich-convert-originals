@@ -83,11 +83,11 @@ The MIT-licensed application invokes `ffmpeg`, `magick`, `cjxl`, and `exiftool` 
 
 The [2.11.0 source and notices](https://github.com/fabianwimberger/immich-convert-originals/releases/download/v2.11.0/immich-convert-originals-v2.11.0-source-notices.md) list the installed GPL and LGPL packages and their exact Alpine packaging commits for both image architectures. Each linked `APKBUILD` identifies the upstream source archives and their checksums. The Alpine packaging directory includes the patches and build files.
 
-For new releases, the tagged image build attaches the matching notice to the [GitHub release](https://github.com/fabianwimberger/immich-convert-originals/releases). If the build creates a draft, add the release notes and publish the draft once the notice is attached.
+For new releases, the tagged image build attaches the matching notice to the [GitHub release](https://github.com/fabianwimberger/immich-convert-originals/releases) and then verifies that the notice is attached to a published release; the workflow fails until that verification passes. If the build creates a draft because no published release exists for the tag yet, add the release notes, publish the draft, and re-run the failed job.
 
 ## License Texts
 
-Full license texts are included in the image at `/usr/share/licenses/` (where available) or can be found at:
+The image collects the license identifier of every installed Alpine package at build time in `/usr/share/licenses/APK_PACKAGES.txt` (Alpine packages ship no license files of their own). Full license texts can be found at:
 - Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
 - BSD-3-Clause: https://opensource.org/licenses/BSD-3-Clause
 - BSD-2-Clause: https://opensource.org/licenses/BSD-2-Clause
