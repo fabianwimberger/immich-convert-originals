@@ -21,10 +21,30 @@ ENV PYTHONUNBUFFERED=1
 ENV PATH="/opt/venv/bin:$PATH"
 
 RUN apk add --no-cache \
-    libjxl-tools \
-    imagemagick imagemagick-heic imagemagick-jxl imagemagick-webp imagemagick-tiff \
-    exiftool \
-    ffmpeg
+        libjxl-tools \
+        imagemagick imagemagick-heic imagemagick-jxl imagemagick-webp imagemagick-tiff \
+        exiftool \
+        ffmpeg \
+    && mkdir -p /usr/share/licenses \
+    && : > /usr/share/licenses/APK_PACKAGES.txt \
+    && pkg= version= license= origin= \
+    && while IFS=: read -r key value || [ -n "$key" ]; do \
+         case "$key" in \
+           P) pkg="$value" ;; \
+           V) version="$value" ;; \
+           L) license="$value" ;; \
+           o) origin="$value" ;; \
+           "") if [ -n "$pkg" ] && [ -n "$license" ]; then \
+                 printf '%s %s\n  License: %s\n  Origin: %s\n' "$pkg" "$version" "$license" "$origin" \
+                   >> /usr/share/licenses/APK_PACKAGES.txt; \
+               fi; pkg= version= license= origin= ;; \
+         esac; \
+       done < /lib/apk/db/installed \
+    && if [ -n "$pkg" ] && [ -n "$license" ]; then \
+         printf '%s %s\n  License: %s\n  Origin: %s\n' "$pkg" "$version" "$license" "$origin" \
+           >> /usr/share/licenses/APK_PACKAGES.txt; \
+       fi \
+    && test -s /usr/share/licenses/APK_PACKAGES.txt
 
 COPY --from=builder /opt/venv /opt/venv
 
