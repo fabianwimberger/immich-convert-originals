@@ -5,6 +5,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.11.1] - 2026-12-13
+
+Converted videos keep the metadata ffmpeg drops, such as the camera model.
+
+### Features
+
+- Converted videos keep source metadata that ffmpeg leaves behind, including the DJI camera model, Apple Keys tags (make, model, Live Photo content identifier and lens) and the Windows rating. If that metadata cannot be copied, the conversion fails and the original is kept, instead of replacing it with a copy that has less metadata.
+- The release image lists every installed Alpine package in `/usr/share/licenses/APK_PACKAGES.txt`.
+
+### Testing
+
+- Integration tests pass against Immich v3.3.6.
+
+### Dependencies
+
+- FastAPI 0.165.0 → 0.165.1, uvicorn 0.54.0 → 0.55.0.
+- httpx 0.28.1 → 0.29.0, ruff 0.17.5 → 0.17.6.
+
+### Documentation & Links
+
+- [README](https://github.com/fabianwimberger/immich-convert-originals#readme)
+- [Full changelog](https://github.com/fabianwimberger/immich-convert-originals/compare/v2.11.0...v2.11.1)
+
 ## [v2.11.0] - 2026-11-22
 
 Videos can be transcoded to HEVC as well as AV1, and a run converts only the source codecs you leave checked.
