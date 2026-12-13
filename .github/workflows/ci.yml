@@ -191,6 +191,15 @@ jobs:
             immich-convert-test-runner \
             pytest -m integration -v --no-cov
 
+      # The unit test job's Ubuntu runner has no ffmpeg, so these tests skip
+      # there; the runner image has the same Alpine ffmpeg as the release image.
+      - name: Run real-ffmpeg tests
+        run: |
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            immich-convert-test-runner \
+            pytest backend/tests/test_transcode_video_e2e.py -v --no-cov -p no:cacheprovider
+
       - name: Tear down stack
         if: always()
         env:

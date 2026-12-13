@@ -18,6 +18,7 @@ IMAGE_TIMEOUT = 600  # 10 minutes for image transcoding (cjxl, magick)
 VIDEO_TIMEOUT = 43200  # 12 hours for video transcoding (ffmpeg)
 PROBE_TIMEOUT = 60  # 1 minute for ffprobe
 METADATA_TIMEOUT = 120  # 2 minutes for exiftool
+VIDEO_METADATA_TIMEOUT = 600  # 10 minutes for exiftool on a whole video file
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class Timeouts:
     video: int = VIDEO_TIMEOUT
     probe: int = PROBE_TIMEOUT
     metadata: int = METADATA_TIMEOUT
+    video_metadata: int = VIDEO_METADATA_TIMEOUT
 
 
 DEFAULT_TIMEOUTS = Timeouts()
@@ -258,6 +260,47 @@ def copy_metadata(
         return True, None
     except subprocess.TimeoutExpired:
         return False, f"exiftool timed out after {timeouts.metadata}s"
+    except subprocess.CalledProcessError as e:
+        stderr = e.stderr.decode(errors="replace") if e.stderr else ""
+        return False, f"exiftool failed: {stderr}"
+    except FileNotFoundError:
+        return False, "exiftool not found"
+
+
+def copy_video_metadata(
+    source_path: str,
+    dest_path: str,
+    timeouts: Timeouts = DEFAULT_TIMEOUTS,
+) -> tuple[bool, str | None]:
+    """Copy the source's writable metadata onto the encoded video via exiftool.
+
+    ffmpeg's -map_metadata only carries tags it knows, so atoms such as DJI's
+    camera model (UserData ©mdl), which Immich shows as the camera, Apple's
+    Keys or the Windows rating (Microsoft Xtra) would be lost.
+
+    -all:all is exiftool's documented way to copy video metadata. It writes
+    only tags exiftool can write, each to its original group, and leaves what
+    describes the new encode alone: codec, duration, dimensions and the
+    rotation matrix (ffmpeg already turned the pixels).
+    """
+    try:
+        subprocess.run(
+            [
+                "exiftool",
+                "-m",
+                "-overwrite_original",
+                "-tagsFromFile",
+                source_path,
+                "-all:all",
+                dest_path,
+            ],
+            capture_output=True,
+            check=True,
+            timeout=timeouts.video_metadata,
+        )
+        return True, None
+    except subprocess.TimeoutExpired:
+        return False, f"exiftool timed out after {timeouts.video_metadata}s"
     except subprocess.CalledProcessError as e:
         stderr = e.stderr.decode(errors="replace") if e.stderr else ""
         return False, f"exiftool failed: {stderr}"
@@ -884,6 +927,19 @@ def transcode_video(
     logger.debug("Running: %s", cmd)
     try:
         subprocess.run(cmd, check=True, capture_output=True, timeout=timeouts.video)
+        metadata_ok, metadata_error = copy_video_metadata(
+            input_path, output_path, timeouts=timeouts
+        )
+        if not metadata_ok:
+            return TranscodeResult(
+                success=False,
+                input_path=input_path,
+                output_path=output_path,
+                input_bytes=input_bytes,
+                output_bytes=0,
+                input_format=current_codec,
+                error=metadata_error or f"Metadata copy failed for {input_path}",
+            )
         output_bytes = (
             os.path.getsize(output_path) if os.path.exists(output_path) else 0
         )
