@@ -9,6 +9,11 @@ import pytest
 
 from app.services.transcode import transcode_video, validate_video_output
 
+# transcode_video copies the source's metadata with exiftool after encoding.
+pytestmark = pytest.mark.skipif(
+    shutil.which("exiftool") is None, reason="exiftool not installed"
+)
+
 FIXTURE = Path(__file__).parent / "integration" / "fixtures" / "sample-h264.mp4"
 
 
@@ -70,3 +75,78 @@ def test_h264_to_av1_still_uses_opus(tmp_path):
     streams = _streams(out)
     assert streams["video"]["codec_name"] == "av1"
     assert streams["audio"]["codec_name"] == "opus"
+
+
+def _exif(path: Path, *tags: str) -> dict[str, str]:
+    out = subprocess.run(
+        ["exiftool", "-j", "-G1", *[f"-{t}" for t in tags], str(path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(out)[0]
+
+
+@pytest.mark.skipif("libsvtav1" not in _encoders(), reason="ffmpeg without libsvtav1")
+def test_metadata_ffmpeg_drops_is_copied_back(tmp_path):
+    # ffmpeg's -map_metadata drops all of these: DJI's camera model (a
+    # UserData atom), Apple Keys, the Windows rating (Microsoft Xtra) and XMP.
+    src = tmp_path / "drone.mp4"
+    shutil.copy(FIXTURE, src)
+    subprocess.run(
+        [
+            "exiftool",
+            "-q",
+            "-overwrite_original",
+            "-UserData:Model=FC7203",
+            "-Keys:Make=Apple",
+            "-Microsoft:SharedUserRating=80",
+            "-XMP:Subject=drone",
+            str(src),
+        ],
+        check=True,
+    )
+    out = tmp_path / "out.mp4"
+
+    result = transcode_video(str(src), str(out), 50, "12", 0, "64k")
+
+    assert result.success, result.error
+    assert result.output_bytes == out.stat().st_size
+    tags = _exif(out, "Model", "Keys:Make", "SharedUserRating", "Subject")
+    assert tags["UserData:Model"] == "FC7203"
+    assert tags["Keys:Make"] == "Apple"
+    assert tags["Microsoft:SharedUserRating"] == 80
+    assert tags["XMP-dc:Subject"] == "drone"
+    streams = _streams(out)
+    assert streams["video"]["codec_name"] == "av1"
+    assert float(streams["video"]["duration"]) > 0
+
+
+@pytest.mark.skipif("libsvtav1" not in _encoders(), reason="ffmpeg without libsvtav1")
+def test_rotation_is_not_copied_back(tmp_path):
+    # ffmpeg rotates the pixels; copying the source's rotation matrix back
+    # as well would turn the video a second time.
+    src = tmp_path / "phone.mp4"
+    shutil.copy(FIXTURE, src)
+    subprocess.run(
+        [
+            "exiftool",
+            "-q",
+            "-overwrite_original",
+            "-Rotation=90",
+            "-Keys:Model=Phone",
+            str(src),
+        ],
+        check=True,
+    )
+    out = tmp_path / "out.mp4"
+
+    result = transcode_video(str(src), str(out), 50, "12", 0, "64k")
+
+    assert result.success, result.error
+    source = _streams(FIXTURE)["video"]
+    video = _streams(out)["video"]
+    assert (video["width"], video["height"]) == (source["height"], source["width"])
+    tags = _exif(out, "Rotation", "Keys:Model")
+    assert tags["Composite:Rotation"] == 0
+    assert tags["Keys:Model"] == "Phone"

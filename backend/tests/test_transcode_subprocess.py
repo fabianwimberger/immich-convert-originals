@@ -9,8 +9,10 @@ import subprocess
 import pytest
 
 from app.services.transcode import (
+    VIDEO_METADATA_TIMEOUT,
     Timeouts,
     copy_metadata,
+    copy_video_metadata,
     detect_color_space,
     detect_hdr_transfer,
     detect_video_codec,
@@ -27,6 +29,14 @@ class FakeCompletedProcess:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+
+
+def _ffmpeg_args(mock_run):
+    """Arguments of the ffmpeg call (exiftool runs after it)."""
+    return next(
+        (c[0][0] for c in reversed(mock_run.call_args_list) if c[0][0][0] == "ffmpeg"),
+        None,
+    )
 
 
 class TestTranscodeImage:
@@ -388,7 +398,7 @@ class TestTranscodeVideo:
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert "ffmpeg" in args
         assert "-crf" in args
         assert args[args.index("-crf") + 1] == "30"
@@ -414,7 +424,7 @@ class TestTranscodeVideo:
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert "-vf" in args
         scale_idx = args.index("-vf") + 1
         assert "1080" in args[scale_idx]
@@ -436,7 +446,7 @@ class TestTranscodeVideo:
                 extra_args=["-svtav1-params", "film-grain=8"],
             )
 
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert args[-3:] == ["-svtav1-params", "film-grain=8", str(output_path)]
 
     def test_extra_args_follow_hdr_params(self, tmp_path):
@@ -450,6 +460,7 @@ class TestTranscodeVideo:
                 FakeCompletedProcess(stdout="smpte2084"),
                 FakeCompletedProcess(stdout="bt2020nc"),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             transcode_video(
                 str(input_path),
@@ -461,7 +472,7 @@ class TestTranscodeVideo:
                 extra_args=["-svtav1-params", "film-grain=8"],
             )
 
-        args = mock_run.call_args_list[-1][0][0]
+        args = _ffmpeg_args(mock_run)
         assert args.count("-svtav1-params") == 2
         assert args[-3:] == ["-svtav1-params", "film-grain=8", str(output_path)]
 
@@ -477,7 +488,7 @@ class TestTranscodeVideo:
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert args[args.index("-crf") + 1] == "40"
         assert args[args.index("-preset") + 1] == "6"
 
@@ -538,13 +549,14 @@ class TestTranscodeVideo:
         input_path.write_bytes(b"\x00" * 100)
         output_path = tmp_path / "output.mp4"
 
-        timeouts = Timeouts(video=99, probe=11)
+        timeouts = Timeouts(video=99, probe=11, video_metadata=77)
         with patch("app.services.transcode.subprocess.run") as mock_run:
             mock_run.side_effect = [
                 FakeCompletedProcess(stdout="h264"),
                 FakeCompletedProcess(stdout=""),
                 FakeCompletedProcess(stdout=""),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             transcode_video(
                 str(input_path),
@@ -560,10 +572,13 @@ class TestTranscodeVideo:
         hdr_probe_call = mock_run.call_args_list[1]
         color_space_probe_call = mock_run.call_args_list[2]
         video_call = mock_run.call_args_list[3]
+        metadata_call = mock_run.call_args_list[4]
         assert codec_probe_call[1]["timeout"] == 11
         assert hdr_probe_call[1]["timeout"] == 11
         assert color_space_probe_call[1]["timeout"] == 11
         assert video_call[1]["timeout"] == 99
+        assert metadata_call[0][0][0] == "exiftool"
+        assert metadata_call[1]["timeout"] == timeouts.video_metadata
 
     def test_hdr_pq_uses_10bit_and_bt2020(self, tmp_path):
         input_path = tmp_path / "input.mp4"
@@ -576,13 +591,14 @@ class TestTranscodeVideo:
                 FakeCompletedProcess(stdout="smpte2084"),
                 FakeCompletedProcess(stdout=""),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             result = transcode_video(
                 str(input_path), str(output_path), 30, "4", 0, "128k"
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert args[args.index("-pix_fmt") + 1] == "yuv420p10le"
         assert args[args.index("-color_primaries") + 1] == "bt2020"
         assert args[args.index("-color_trc") + 1] == "smpte2084"
@@ -602,13 +618,14 @@ class TestTranscodeVideo:
                 FakeCompletedProcess(stdout="arib-std-b67"),
                 FakeCompletedProcess(stdout=""),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             result = transcode_video(
                 str(input_path), str(output_path), 30, "4", 0, "128k"
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert args[args.index("-color_trc") + 1] == "arib-std-b67"
         svtav1_params = args[args.index("-svtav1-params") + 1]
         assert "transfer-characteristics=18" in svtav1_params
@@ -624,13 +641,14 @@ class TestTranscodeVideo:
                 FakeCompletedProcess(stdout="bt709"),
                 FakeCompletedProcess(stdout="bt709"),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             result = transcode_video(
                 str(input_path), str(output_path), 30, "4", 0, "128k"
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert args[args.index("-pix_fmt") + 1] == "yuv420p"
         assert "-svtav1-params" not in args
         assert "-color_primaries" not in args
@@ -647,13 +665,14 @@ class TestTranscodeVideo:
                 FakeCompletedProcess(stdout=""),
                 FakeCompletedProcess(stdout="gbr"),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             result = transcode_video(
                 str(input_path), str(output_path), 30, "4", 0, "128k"
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert "-vf" in args
         assert args[args.index("-vf") + 1] == "setparams=colorspace=bt709"
 
@@ -668,13 +687,14 @@ class TestTranscodeVideo:
                 FakeCompletedProcess(stdout=""),
                 FakeCompletedProcess(stdout="rgb"),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             result = transcode_video(
                 str(input_path), str(output_path), 30, "4", 0, "128k"
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert "-vf" in args
         assert args[args.index("-vf") + 1] == "setparams=colorspace=bt709"
 
@@ -689,13 +709,14 @@ class TestTranscodeVideo:
                 FakeCompletedProcess(stdout=""),
                 FakeCompletedProcess(stdout="gbr"),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             result = transcode_video(
                 str(input_path), str(output_path), 30, "4", 1080, "128k"
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         vf_value = args[args.index("-vf") + 1]
         assert "scale=" in vf_value
         assert vf_value.endswith(",setparams=colorspace=bt709")
@@ -711,15 +732,37 @@ class TestTranscodeVideo:
                 FakeCompletedProcess(stdout="smpte2084"),
                 FakeCompletedProcess(stdout="gbr"),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             result = transcode_video(
                 str(input_path), str(output_path), 30, "4", 0, "128k"
             )
 
         assert result.success is True
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert "-vf" not in args
         assert args[args.index("-colorspace") + 1] == "bt2020nc"
+
+    def test_metadata_copy_failure_fails_the_transcode(self, tmp_path):
+        input_path = tmp_path / "input.mp4"
+        input_path.write_bytes(b"\x00" * 100)
+        output_path = tmp_path / "output.mp4"
+
+        with patch("app.services.transcode.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                FakeCompletedProcess(stdout="h264"),
+                FakeCompletedProcess(stdout=""),
+                FakeCompletedProcess(stdout=""),
+                FakeCompletedProcess(returncode=0),
+                subprocess.CalledProcessError(1, "exiftool", stderr=b"bad atom"),
+            ]
+            result = transcode_video(
+                str(input_path), str(output_path), 36, "4", 0, "64k"
+            )
+
+        assert result.success is False
+        assert result.output_bytes == 0
+        assert result.error == "exiftool failed: bad atom"
 
 
 class TestTranscodeVideoHevc:
@@ -729,7 +772,8 @@ class TestTranscodeVideoHevc:
         output_path = tmp_path / "output.mp4"
         with patch("app.services.transcode.subprocess.run") as mock_run:
             mock_run.side_effect = [FakeCompletedProcess(stdout=p) for p in probes] + [
-                FakeCompletedProcess(returncode=0)
+                FakeCompletedProcess(returncode=0),  # ffmpeg
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             result = transcode_video(
                 str(input_path),
@@ -741,7 +785,7 @@ class TestTranscodeVideoHevc:
                 codec="hevc",
                 **kwargs,
             )
-        return result, mock_run.call_args[0][0]
+        return result, _ffmpeg_args(mock_run)
 
     def test_sdr_uses_x265_aac_and_hvc1_tag(self, tmp_path):
         result, args = self._run(tmp_path, ["h264", "bt709", "bt709"])
@@ -766,9 +810,10 @@ class TestTranscodeVideoHevc:
                 FakeCompletedProcess(stdout=""),
                 FakeCompletedProcess(stdout=""),
                 FakeCompletedProcess(returncode=0),
+                FakeCompletedProcess(returncode=0),  # exiftool
             ]
             transcode_video(str(input_path), str(tmp_path / "o.mp4"), 30, "4", 0, "64k")
-        args = mock_run.call_args[0][0]
+        args = _ffmpeg_args(mock_run)
         assert args[args.index("-c:v") + 1] == "libsvtav1"
         assert args[args.index("-c:a") + 1] == "libopus"
         assert "-tag:v" not in args
@@ -1319,6 +1364,40 @@ class TestCopyMetadata:
         exiftool_cmd = mock_run.call_args_list[-1][0][0]
         assert exiftool_cmd[0] == "exiftool"
         assert ("-Orientation=" in exiftool_cmd) is dropped
+
+
+class TestCopyVideoMetadata:
+    def test_copies_all_writable_tags(self, tmp_path):
+        with patch("app.services.transcode.subprocess.run") as mock_run:
+            mock_run.return_value = FakeCompletedProcess(returncode=0)
+            ok, error = copy_video_metadata("src.mp4", "dst.mp4")
+
+        assert (ok, error) == (True, None)
+        cmd = mock_run.call_args[0][0]
+        assert cmd[0] == "exiftool"
+        assert cmd[cmd.index("-tagsFromFile") + 1] == "src.mp4"
+        assert "-all:all" in cmd
+        # Nothing is deleted first: the output keeps what ffmpeg wrote.
+        assert "-all=" not in cmd
+        assert cmd[-1] == "dst.mp4"
+        assert mock_run.call_args[1]["timeout"] == VIDEO_METADATA_TIMEOUT
+
+    def test_timeout(self):
+        with patch("app.services.transcode.subprocess.run") as mock_run:
+            mock_run.side_effect = subprocess.TimeoutExpired(
+                "exiftool", VIDEO_METADATA_TIMEOUT
+            )
+            ok, error = copy_video_metadata("src.mp4", "dst.mp4")
+        assert ok is False
+        assert "timed out" in error
+
+    def test_exiftool_missing(self):
+        with patch("app.services.transcode.subprocess.run") as mock_run:
+            mock_run.side_effect = FileNotFoundError("exiftool")
+            assert copy_video_metadata("src.mp4", "dst.mp4") == (
+                False,
+                "exiftool not found",
+            )
 
 
 class TestValidateVideoOutput:
