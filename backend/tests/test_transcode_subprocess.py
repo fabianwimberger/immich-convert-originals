@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from app.services.transcode import (
+    VIDEO_METADATA_TIMEOUT,
     Timeouts,
     copy_metadata,
     copy_video_metadata,
@@ -548,7 +549,7 @@ class TestTranscodeVideo:
         input_path.write_bytes(b"\x00" * 100)
         output_path = tmp_path / "output.mp4"
 
-        timeouts = Timeouts(video=99, probe=11)
+        timeouts = Timeouts(video=99, probe=11, video_metadata=77)
         with patch("app.services.transcode.subprocess.run") as mock_run:
             mock_run.side_effect = [
                 FakeCompletedProcess(stdout="h264"),
@@ -577,7 +578,7 @@ class TestTranscodeVideo:
         assert color_space_probe_call[1]["timeout"] == 11
         assert video_call[1]["timeout"] == 99
         assert metadata_call[0][0][0] == "exiftool"
-        assert metadata_call[1]["timeout"] == timeouts.metadata
+        assert metadata_call[1]["timeout"] == timeouts.video_metadata
 
     def test_hdr_pq_uses_10bit_and_bt2020(self, tmp_path):
         input_path = tmp_path / "input.mp4"
@@ -1379,10 +1380,13 @@ class TestCopyVideoMetadata:
         # Nothing is deleted first: the output keeps what ffmpeg wrote.
         assert "-all=" not in cmd
         assert cmd[-1] == "dst.mp4"
+        assert mock_run.call_args[1]["timeout"] == VIDEO_METADATA_TIMEOUT
 
     def test_timeout(self):
         with patch("app.services.transcode.subprocess.run") as mock_run:
-            mock_run.side_effect = subprocess.TimeoutExpired("exiftool", 120)
+            mock_run.side_effect = subprocess.TimeoutExpired(
+                "exiftool", VIDEO_METADATA_TIMEOUT
+            )
             ok, error = copy_video_metadata("src.mp4", "dst.mp4")
         assert ok is False
         assert "timed out" in error

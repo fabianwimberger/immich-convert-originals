@@ -18,6 +18,7 @@ IMAGE_TIMEOUT = 600  # 10 minutes for image transcoding (cjxl, magick)
 VIDEO_TIMEOUT = 43200  # 12 hours for video transcoding (ffmpeg)
 PROBE_TIMEOUT = 60  # 1 minute for ffprobe
 METADATA_TIMEOUT = 120  # 2 minutes for exiftool
+VIDEO_METADATA_TIMEOUT = 600  # 10 minutes for exiftool on a whole video file
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class Timeouts:
     video: int = VIDEO_TIMEOUT
     probe: int = PROBE_TIMEOUT
     metadata: int = METADATA_TIMEOUT
+    video_metadata: int = VIDEO_METADATA_TIMEOUT
 
 
 DEFAULT_TIMEOUTS = Timeouts()
@@ -294,11 +296,11 @@ def copy_video_metadata(
             ],
             capture_output=True,
             check=True,
-            timeout=timeouts.metadata,
+            timeout=timeouts.video_metadata,
         )
         return True, None
     except subprocess.TimeoutExpired:
-        return False, f"exiftool timed out after {timeouts.metadata}s"
+        return False, f"exiftool timed out after {timeouts.video_metadata}s"
     except subprocess.CalledProcessError as e:
         stderr = e.stderr.decode(errors="replace") if e.stderr else ""
         return False, f"exiftool failed: {stderr}"
