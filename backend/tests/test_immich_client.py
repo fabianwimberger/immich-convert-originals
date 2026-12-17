@@ -249,146 +249,299 @@ class TestRequestWithRetry:
             client._request_with_retry("GET", "https://example.com/api/test")
 
 
+SEARCH_URL = "https://example.com/api/search/metadata"
+
+
+def _asset_dict(asset_id: str, asset_type: str = "IMAGE") -> dict:
+    return {
+        "id": asset_id,
+        "originalFileName": f"{asset_id}.jpg",
+        "originalPath": f"/p/{asset_id}.jpg",
+        "originalMimeType": "image/jpeg",
+        "type": asset_type,
+        "fileCreatedAt": "2023-01-01T00:00:00Z",
+        "fileModifiedAt": "2023-01-01T00:00:00Z",
+    }
+
+
+def _search_response(ids: list[str], next_cursor: str | None) -> dict:
+    return {
+        "assets": {
+            "count": len(ids),
+            "items": [_asset_dict(i) for i in ids],
+            "nextCursor": next_cursor,
+        }
+    }
+
+
+def _request_bodies() -> list[dict]:
+    return [json.loads(call.request.body) for call in responses.calls]
+
+
 class TestSearchAssets:
     @responses.activate
-    def test_pagination_body_shape(self, client):
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
-        )
-        result = client.search_assets(page=2, size=100, asset_type="IMAGE")
-        assert result == []
+    def test_structured_body_shape(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        result = client.search_assets(size=100, asset_type="IMAGE")
+        assert result.items == []
+        assert result.next_cursor is None
         body = json.loads(responses.calls[0].request.body)
         assert body == {
-            "type": "IMAGE",
-            "page": 2,
+            "filter": {
+                "type": {"eq": "IMAGE"},
+                "visibility": {"eq": "timeline"},
+                "trashedAt": {"eq": None},
+            },
+            "orderBy": {"field": "fileCreatedAt", "direction": "desc"},
             "size": 100,
-            "order": "desc",
-            "withDeleted": False,
-            "visibility": "timeline",
         }
 
     @responses.activate
-    def test_date_filters_included_when_set(self, client):
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
-        )
+    def test_never_sends_deprecated_flat_fields(self, client):
+        # Immich rejects flat fields combined with filter/orderBy/cursor.
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
         client.search_assets(
-            page=1,
+            size=10,
+            asset_type="VIDEO",
+            cursor="abc",
+            with_archived=True,
+            with_deleted=True,
+            original_filename="x",
+            original_path="/p",
+            taken_after="2023-01-01T00:00:00Z",
+            taken_before="2023-12-31T23:59:59Z",
+        )
+        body = json.loads(responses.calls[0].request.body)
+        assert set(body) == {"filter", "orderBy", "size", "cursor"}
+
+    @responses.activate
+    def test_cursor_sent_when_given(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.search_assets(size=10, asset_type="IMAGE", cursor="next-1")
+        body = json.loads(responses.calls[0].request.body)
+        assert body["cursor"] == "next-1"
+
+    @responses.activate
+    def test_returns_next_cursor(self, client):
+        responses.add(
+            responses.POST, SEARCH_URL, json=_search_response(["a1"], "next-1")
+        )
+        result = client.search_assets(size=1, asset_type="IMAGE")
+        assert [a.id for a in result.items] == ["a1"]
+        assert result.next_cursor == "next-1"
+
+    @responses.activate
+    def test_date_filters_included_when_set(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.search_assets(
             size=10,
             asset_type="VIDEO",
             taken_after="2023-01-01T00:00:00Z",
             taken_before="2023-12-31T23:59:59Z",
         )
         body = json.loads(responses.calls[0].request.body)
-        assert body["takenAfter"] == "2023-01-01T00:00:00Z"
-        assert body["takenBefore"] == "2023-12-31T23:59:59Z"
+        assert body["filter"]["takenAt"] == {
+            "gte": "2023-01-01T00:00:00Z",
+            "lte": "2023-12-31T23:59:59Z",
+        }
+
+    @responses.activate
+    def test_single_date_bound(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.search_assets(
+            size=10, asset_type="VIDEO", taken_after="2023-01-01T00:00:00Z"
+        )
+        body = json.loads(responses.calls[0].request.body)
+        assert body["filter"]["takenAt"] == {"gte": "2023-01-01T00:00:00Z"}
 
     @responses.activate
     def test_date_filters_omitted_when_none(self, client):
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
-        )
-        client.search_assets(page=1, size=10, asset_type="IMAGE")
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.search_assets(size=10, asset_type="IMAGE")
         body = json.loads(responses.calls[0].request.body)
-        assert "takenAfter" not in body
-        assert "takenBefore" not in body
+        assert "takenAt" not in body["filter"]
 
     @responses.activate
-    def test_filename_and_path_filters_included(self, client):
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
-        )
+    def test_filename_and_path_filters_are_substring_matches(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
         client.search_assets(
-            page=1,
             size=10,
             asset_type="IMAGE",
-            original_filename="x.jpg",
+            original_filename="  x.jpg ",
             original_path="/uploads/x.jpg",
         )
         body = json.loads(responses.calls[0].request.body)
-        assert body["originalFileName"] == "x.jpg"
-        assert body["originalPath"] == "/uploads/x.jpg"
+        assert body["filter"]["originalFileName"] == {"like": "x.jpg"}
+        assert body["filter"]["originalPath"] == {"like": "/uploads/x.jpg"}
 
     @responses.activate
-    def test_deleted_flag_passed_through(self, client):
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
-        )
-        client.search_assets(
-            page=1,
-            size=10,
-            asset_type="IMAGE",
-            with_archived=True,
-            with_deleted=True,
-        )
+    def test_blank_filename_is_ignored(self, client):
+        # Immich rejects an empty "like"; the flat field trimmed it away.
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.search_assets(size=10, asset_type="IMAGE", original_filename="   ")
         body = json.loads(responses.calls[0].request.body)
-        assert body["withDeleted"] is True
+        assert "originalFileName" not in body["filter"]
 
     @responses.activate
-    def test_with_archived_true_omits_visibility_filter(self, client):
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
-        )
-        client.search_assets(page=1, size=10, asset_type="IMAGE", with_archived=True)
+    def test_with_deleted_drops_trash_filter(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.search_assets(size=10, asset_type="IMAGE", with_deleted=True)
         body = json.loads(responses.calls[0].request.body)
-        assert "visibility" not in body
+        assert "trashedAt" not in body["filter"]
+
+    @responses.activate
+    def test_without_deleted_excludes_trashed(self, client):
+        # The structured filter includes trashed assets unless told otherwise.
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.search_assets(size=10, asset_type="IMAGE", with_deleted=False)
+        body = json.loads(responses.calls[0].request.body)
+        assert body["filter"]["trashedAt"] == {"eq": None}
+
+    @responses.activate
+    def test_with_archived_true_excludes_only_locked(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.search_assets(size=10, asset_type="IMAGE", with_archived=True)
+        body = json.loads(responses.calls[0].request.body)
+        assert body["filter"]["visibility"] == {"ne": "locked"}
 
     @responses.activate
     def test_with_archived_false_restricts_to_timeline(self, client):
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
-        )
-        client.search_assets(page=1, size=10, asset_type="IMAGE", with_archived=False)
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.search_assets(size=10, asset_type="IMAGE", with_archived=False)
         body = json.loads(responses.calls[0].request.body)
-        assert body["visibility"] == "timeline"
+        assert body["filter"]["visibility"] == {"eq": "timeline"}
 
     @responses.activate
     def test_returns_asset_dataclasses(self, client):
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={
-                "assets": {
-                    "items": [
-                        {
-                            "id": "a1",
-                            "originalFileName": "x.jpg",
-                            "originalPath": "/p/x.jpg",
-                            "originalMimeType": "image/jpeg",
-                            "type": "IMAGE",
-                            "fileCreatedAt": "2023-01-01T00:00:00Z",
-                            "fileModifiedAt": "2023-01-01T00:00:00Z",
-                        }
-                    ]
-                }
-            },
-        )
-        result = client.search_assets(page=1, size=10, asset_type="IMAGE")
-        assert len(result) == 1
-        assert isinstance(result[0], Asset)
-        assert result[0].id == "a1"
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a1"], None))
+        result = client.search_assets(size=10, asset_type="IMAGE")
+        assert len(result.items) == 1
+        assert isinstance(result.items[0], Asset)
+        assert result.items[0].id == "a1"
 
     @responses.activate
     def test_non_200_raises(self, client):
-        responses.add(
-            responses.POST, "https://example.com/api/search/metadata", status=500
-        )
+        responses.add(responses.POST, SEARCH_URL, status=500)
         with pytest.raises(RuntimeError, match="Search failed: HTTP 500"):
-            client.search_assets(page=1, size=10, asset_type="IMAGE")
+            client.search_assets(size=10, asset_type="IMAGE")
+
+    @responses.activate
+    def test_response_without_cursor_means_immich_too_old(self, client):
+        # Before v3.2 Immich ignores the structured filter and answers with
+        # an unfiltered page and no cursor; that must not be acted on.
+        responses.add(
+            responses.POST,
+            SEARCH_URL,
+            json={"assets": {"items": [_asset_dict("a1")], "nextPage": "2"}},
+        )
+        with pytest.raises(RuntimeError, match=r"Immich v3\.2\.0 or newer"):
+            client.search_assets(size=10, asset_type="IMAGE")
+
+
+class TestSearchAllAssets:
+    @responses.activate
+    def test_follows_cursor_until_null(self, client, monkeypatch):
+        monkeypatch.setattr("app.services.immich_client.SEARCH_PAGE_SIZE", 2)
+        responses.add(
+            responses.POST, SEARCH_URL, json=_search_response(["a1", "a2"], "c1")
+        )
+        responses.add(
+            responses.POST, SEARCH_URL, json=_search_response(["a3", "a4"], "c2")
+        )
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a5"], None))
+        result = client.search_all_assets(asset_type="IMAGE", with_archived=True)
+        assert [a.id for a in result] == ["a1", "a2", "a3", "a4", "a5"]
+        bodies = _request_bodies()
+        assert [b.get("cursor") for b in bodies] == [None, "c1", "c2"]
+        # Every page carries the same filter and page size.
+        assert all(b["filter"] == bodies[0]["filter"] for b in bodies)
+        assert all(b["size"] == 2 for b in bodies)
+        assert bodies[0]["filter"]["visibility"] == {"ne": "locked"}
+
+    @responses.activate
+    def test_full_last_page_ends_on_null_cursor(self, client, monkeypatch):
+        monkeypatch.setattr("app.services.immich_client.SEARCH_PAGE_SIZE", 2)
+        responses.add(
+            responses.POST, SEARCH_URL, json=_search_response(["a1", "a2"], None)
+        )
+        result = client.search_all_assets(asset_type="IMAGE")
+        assert [a.id for a in result] == ["a1", "a2"]
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_empty_library(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        assert client.search_all_assets(asset_type="VIDEO") == []
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_stops_when_a_page_repeats(self, client, monkeypatch, caplog):
+        # An API that ignores the cursor keeps returning page 1 with a new
+        # cursor every time. The loop must end instead of growing forever.
+        monkeypatch.setattr("app.services.immich_client.SEARCH_PAGE_SIZE", 2)
+        for n in range(5):
+            responses.add(
+                responses.POST,
+                SEARCH_URL,
+                json=_search_response(["a1", "a2"], f"c{n}"),
+            )
+        with caplog.at_level(logging.WARNING):
+            result = client.search_all_assets(asset_type="IMAGE")
+        assert [a.id for a in result] == ["a1", "a2"]
+        assert len(responses.calls) == 2
+        assert "all seen before" in caplog.text
+
+    @responses.activate
+    def test_partial_overlap_keeps_only_new_assets(self, client, monkeypatch):
+        monkeypatch.setattr("app.services.immich_client.SEARCH_PAGE_SIZE", 2)
+        responses.add(
+            responses.POST, SEARCH_URL, json=_search_response(["a1", "a2"], "c1")
+        )
+        responses.add(
+            responses.POST, SEARCH_URL, json=_search_response(["a2", "a3"], "c2")
+        )
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        result = client.search_all_assets(asset_type="IMAGE")
+        assert [a.id for a in result] == ["a1", "a2", "a3"]
+
+    @responses.activate
+    def test_short_page_with_cursor_keeps_going(self, client, monkeypatch):
+        # nextCursor decides: a server that caps the page size below ours
+        # must not truncate the result after the first page.
+        monkeypatch.setattr("app.services.immich_client.SEARCH_PAGE_SIZE", 3)
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a1"], "c1"))
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a2"], "c2"))
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a3"], None))
+        result = client.search_all_assets(asset_type="IMAGE")
+        assert [a.id for a in result] == ["a1", "a2", "a3"]
+        assert len(responses.calls) == 3
+
+    @responses.activate
+    def test_stops_on_empty_page_even_with_cursor(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a1"], "c1"))
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], "c2"))
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a2"], None))
+        result = client.search_all_assets(asset_type="IMAGE")
+        assert [a.id for a in result] == ["a1"]
+        assert len(responses.calls) == 2
+
+    @responses.activate
+    def test_stops_when_cursor_does_not_advance(self, client, monkeypatch):
+        monkeypatch.setattr("app.services.immich_client.SEARCH_PAGE_SIZE", 1)
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a1"], "same"))
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a2"], "same"))
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a3"], "same"))
+        result = client.search_all_assets(asset_type="IMAGE")
+        assert [a.id for a in result] == ["a1", "a2"]
+        assert len(responses.calls) == 2
+
+    @responses.activate
+    def test_error_on_later_page_raises(self, client, monkeypatch):
+        monkeypatch.setattr("app.services.immich_client.SEARCH_PAGE_SIZE", 1)
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a1"], "c1"))
+        responses.add(responses.POST, SEARCH_URL, status=400)
+        with pytest.raises(RuntimeError, match="Search failed: HTTP 400"):
+            client.search_all_assets(asset_type="IMAGE")
 
 
 class TestGetThumbnail:
@@ -881,7 +1034,7 @@ class TestTestConnection:
         responses.add(
             responses.POST,
             "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
+            json={"assets": {"items": [], "nextCursor": None}},
         )
         ok, error = client.test_connection()
         assert ok is True
@@ -1089,70 +1242,32 @@ class TestDownloadOriginalException:
 
 class TestGetAlbumAssets:
     @responses.activate
-    def test_happy_path(self, client):
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={
-                "assets": {
-                    "items": [
-                        {
-                            "id": "a1",
-                            "originalFileName": "x.jpg",
-                            "originalPath": "/p/x.jpg",
-                            "type": "IMAGE",
-                            "fileCreatedAt": "2023-01-01T00:00:00Z",
-                            "fileModifiedAt": "2023-01-01T00:00:00Z",
-                        }
-                    ]
-                }
-            },
-        )
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
-        )
+    def test_filter_shape(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a1"], None))
         result = client.get_album_assets("album-1")
-        assert len(result) == 1
-        assert result[0].id == "a1"
+        assert [a.id for a in result] == ["a1"]
         body = json.loads(responses.calls[0].request.body)
-        assert body["albumIds"] == ["album-1"]
+        # Every type, archived and trashed included, locked never.
+        assert body["filter"] == {
+            "albumIds": {"any": ["album-1"]},
+            "visibility": {"ne": "locked"},
+        }
+        assert body["size"] == 500
 
     @responses.activate
-    def test_paginates_until_empty(self, client):
+    def test_follows_cursor_across_pages(self, client, monkeypatch):
+        monkeypatch.setattr("app.services.immich_client.SEARCH_PAGE_SIZE", 2)
         responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={
-                "assets": {
-                    "items": [
-                        {
-                            "id": "a1",
-                            "originalFileName": "x.jpg",
-                            "originalPath": "/p/x.jpg",
-                            "type": "IMAGE",
-                            "fileCreatedAt": "2023-01-01T00:00:00Z",
-                            "fileModifiedAt": "2023-01-01T00:00:00Z",
-                        }
-                    ]
-                }
-            },
+            responses.POST, SEARCH_URL, json=_search_response(["a1", "a2"], "c1")
         )
-        responses.add(
-            responses.POST,
-            "https://example.com/api/search/metadata",
-            json={"assets": {"items": []}},
-        )
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a3"], None))
         result = client.get_album_assets("album-1")
-        assert len(result) == 1
-        assert len(responses.calls) == 2
+        assert [a.id for a in result] == ["a1", "a2", "a3"]
+        assert [b.get("cursor") for b in _request_bodies()] == [None, "c1"]
 
     @responses.activate
     def test_error_raises(self, client):
-        responses.add(
-            responses.POST, "https://example.com/api/search/metadata", status=404
-        )
+        responses.add(responses.POST, SEARCH_URL, status=404)
         with pytest.raises(RuntimeError, match="Failed to get album: HTTP 404"):
             client.get_album_assets("album-1")
 

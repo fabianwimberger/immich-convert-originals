@@ -629,12 +629,9 @@ async def _resolve_assets(client: ImmichClient, cfg: dict[str, Any]) -> list[Ass
             assets = [a for a in assets if a.file_created_at <= cfg["taken_before"]]
     else:
         for atype in cfg["asset_types"].split(","):
-            page = 1
-            while True:
-                page_assets = await asyncio.to_thread(
-                    client.search_assets,
-                    page=page,
-                    size=500,
+            assets.extend(
+                await asyncio.to_thread(
+                    client.search_all_assets,
                     asset_type=atype,
                     with_archived=cfg["include_archived"],
                     with_deleted=cfg["include_deleted"],
@@ -642,10 +639,7 @@ async def _resolve_assets(client: ImmichClient, cfg: dict[str, Any]) -> list[Ass
                     taken_after=cfg.get("taken_after"),
                     taken_before=cfg.get("taken_before"),
                 )
-                if not page_assets:
-                    break
-                assets.extend(page_assets)
-                page += 1
+            )
 
     assets = [a for a in assets if not _is_live_photo_video(a)]
 
