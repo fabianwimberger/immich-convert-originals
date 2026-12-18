@@ -22,8 +22,8 @@ updates:
       - "docker"
     ignore:
       - dependency-name: "python"
-        # The images stay on Python 3.14.
-        versions: [">= 3.15"]
+        # The images stay on Python 3.15.
+        versions: [">= 3.16"]
 
   # Compose image dependencies (test stack and upload-fault fixture)
   - package-ecosystem: "docker-compose"
@@ -47,8 +47,8 @@ updates:
       - "docker"
     ignore:
       - dependency-name: "python"
-        # The images stay on Python 3.14.
-        versions: [">= 3.15"]
+        # The images stay on Python 3.15.
+        versions: [">= 3.16"]
       # The postgres image ships with the Immich release; it moves with the
       # server image, not on its own.
       - dependency-name: "ghcr.io/immich-app/postgres"

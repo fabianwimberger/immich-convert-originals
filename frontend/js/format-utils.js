@@ -32,6 +32,16 @@ function prettyRunStatus(status) {
   return RUN_STATUS_LABELS[status] || status;
 }
 
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[ch]);
+}
+
 /** Kennfarbe status class for one asset outcome. */
 function statusClass(status) {
   if (status === "processing") return "status status--run";

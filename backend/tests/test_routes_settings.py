@@ -92,6 +92,12 @@ class TestUpdateSettings:
         assert data["image_quality_avif"] == 65
         assert data["image_quality_avif_retry"] == 50
 
+    async def test_invalid_image_target_format_rejected(self, client):
+        resp = await client.put(
+            "/api/settings", json={"image_target_format": "<script>"}
+        )
+        assert resp.status_code == 422
+
     async def test_out_of_range_image_quality_rejected(self, client):
         resp = await client.put("/api/settings", json={"image_quality_heic": 150})
         assert resp.status_code == 422

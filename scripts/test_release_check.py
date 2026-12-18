@@ -287,6 +287,46 @@ class ReleaseCheckTest(unittest.TestCase):
         )
         self.assertEqual({v.installed for v in found.values()}, {"2.7.0"})
 
+    def test_leading_slash_venv_path_is_an_app_package(self):
+        entry = python_package(
+            "urllib3",
+            "2.7.0",
+            "/opt/venv/lib/python3.15/site-packages/urllib3.dist-info",
+        )
+        self.assertEqual(
+            release_check.source_package(entry, "lang-pkgs"), ("urllib3", "2.7.0")
+        )
+
+    def test_markdown_and_url_helpers_reject_injection(self):
+        self.assertEqual(
+            release_check._md_text("pkg|<x>\nnext"),
+            "pkg\\|&lt;x&gt; next",
+        )
+        self.assertEqual(
+            release_check._safe_url("javascript:alert(1)", "CVE-2026-0001"),
+            "https://avd.aquasec.com/nvd/cve-2026-0001",
+        )
+        self.assertEqual(
+            release_check._safe_url("https://example.org/advisory", "CVE-2026-0001"),
+            "https://example.org/advisory",
+        )
+
+    def test_rejects_empty_scan(self):
+        empty = self.root / "empty.json"
+        empty.write_text(json.dumps({"Results": []}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.run_check(rebuilt="empty.json")
+
+    def test_rejects_invalid_pyproject_version(self):
+        pyproject = self.root / "pyproject.toml"
+        pyproject.write_text(
+            '[project]\nname = "immich-convert-originals"\nversion = "2.11.1\nx"\n',
+            encoding="utf-8",
+        )
+        with patch.object(release_check, "ROOT", self.root):
+            with self.assertRaises(ValueError):
+                release_check.project_version()
+
     def test_rejects_a_tag_that_is_not_semver(self):
         with self.assertRaises(ValueError):
             release_check.next_patch("latest")

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v2.12.0] - 2026-12-18
 
-Completed dry runs can be applied as real runs, and Immich search uses cursor pagination for Immich v4.
+Completed dry runs can be applied as real runs, and Immich search uses cursor pagination instead of the deprecated `page` field.
 
 ### Features
 
@@ -16,7 +16,7 @@ Completed dry runs can be applied as real runs, and Immich search uses cursor pa
 ### Fixes
 
 - Library search and Browse paging now use Immich's cursor-based search API instead of the deprecated `page` field. Immich v3.2 or newer is required.
-- Browse paging drops stale page cursors after the library changes, so refreshed pages do not skip or repeat assets.
+- Refreshing page 1 drops stale cached pages, so later pages do not skip or repeat assets after the library changes.
 
 ### Testing
 
