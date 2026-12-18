@@ -7,6 +7,8 @@ on:
     branches: [main, develop]
   schedule:
     - cron: "0 6 * * 1"
+  # The release check starts CI on its release branch this way.
+  workflow_dispatch:
 
 env:
   PYTHON_VERSION: "3.14"

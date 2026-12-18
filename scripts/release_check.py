@@ -1,0 +1,415 @@
+"""Prepare a patch release when a rebuild fixes vulnerabilities in the latest one.
+
+The weekly release check workflow scans the latest release image and a fresh
+build of main with Trivy (high and critical, fixable only). This script compares
+the two scans. If the rebuild removes at least one vulnerability, it bumps the
+patch version, adds a CHANGELOG entry and writes the pull request description.
+It prints key=value lines for $GITHUB_OUTPUT.
+"""
+
+import argparse
+import json
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1}
+PACKAGE_KINDS = {"os-pkgs": "Alpine packages", "lang-pkgs": "Python packages"}
+PROJECT = "immich-convert-originals"
+VENV = "opt/venv/"
+
+
+@dataclass(frozen=True)
+class Vulnerability:
+    kind: str
+    package: str
+    identifier: str
+    severity: str
+    installed: str
+    fixed_in: str
+    url: str
+
+
+def load_scan(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def source_package(entry: dict, kind: str) -> tuple[str, str]:
+    # Alpine splits one source package into many binary ones (ffmpeg,
+    # ffmpeg-libavcodec, ...) that share version and vulnerabilities, so
+    # everything is reported per source package. A Python package can exist
+    # twice, in the app's venv and in the base image (pip vendors its own
+    # copies), so those outside the venv are kept apart.
+    name = entry.get("SrcName") or entry["Name"]
+    if kind == "lang-pkgs" and not (entry.get("FilePath") or "").startswith(VENV):
+        name = f"{name} (base image)"
+    return name, entry.get("SrcVersion") or entry.get("Version", "")
+
+
+def vulnerabilities(scan: dict) -> dict[tuple[str, str, str], Vulnerability]:
+    found = {}
+    for result in scan.get("Results") or []:
+        kind = result.get("Class", "")
+        sources: dict[str, list[tuple[str, str]]] = {}
+        for entry in result.get("Packages") or []:
+            package_id = entry.get("ID")
+            if not package_id:
+                continue
+            source = source_package(entry, kind)
+            bucket = sources.setdefault(package_id, [])
+            if source not in bucket:
+                bucket.append(source)
+        for entry in result.get("Vulnerabilities") or []:
+            package_sources = sources.get(entry.get("PkgID") or "") or [
+                (entry["PkgName"], entry.get("InstalledVersion", ""))
+            ]
+            identifier = entry["VulnerabilityID"]
+            for package, installed in package_sources:
+                found[(kind, package, identifier)] = Vulnerability(
+                    kind=kind,
+                    package=package,
+                    identifier=identifier,
+                    severity=entry.get("Severity", "UNKNOWN"),
+                    installed=installed,
+                    fixed_in=entry.get("FixedVersion", ""),
+                    url=entry.get("PrimaryURL")
+                    or f"https://avd.aquasec.com/nvd/{identifier.lower()}",
+                )
+    return found
+
+
+def packages(scan: dict, app_only: bool = False) -> dict[tuple[str, str], str]:
+    """Versions per source package; app_only keeps the app's own venv packages."""
+    versions: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for result in scan.get("Results") or []:
+        kind = result.get("Class", "")
+        if kind not in PACKAGE_KINDS:
+            continue
+        for entry in result.get("Packages") or []:
+            name, version = source_package(entry, kind)
+            if name == PROJECT:
+                continue
+            if app_only and name.endswith(" (base image)"):
+                continue
+            versions[(kind, name)].add(version)
+    return {key: ", ".join(sorted(found)) for key, found in versions.items()}
+
+
+def package_changes(
+    released: dict[tuple[str, str], str], rebuilt: dict[tuple[str, str], str]
+) -> list[tuple[str, str, str, str]]:
+    changes = []
+    for key in sorted(released.keys() | rebuilt.keys()):
+        before, after = released.get(key, ""), rebuilt.get(key, "")
+        if before != after:
+            changes.append((key[0], key[1], before or "—", after or "—"))
+    return changes
+
+
+def kind_order(kind: str) -> int:
+    return list(PACKAGE_KINDS).index(kind) if kind in PACKAGE_KINDS else 9
+
+
+def sort_key(vulnerability: Vulnerability) -> tuple[int, str, str]:
+    return (
+        SEVERITY_ORDER.get(vulnerability.severity, 9),
+        vulnerability.package,
+        vulnerability.identifier,
+    )
+
+
+def next_patch(tag: str) -> tuple[str, str]:
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+    if not match:
+        raise ValueError(f"Release tag {tag!r} is not vMAJOR.MINOR.PATCH")
+    major, minor, patch = match.groups()
+    return f"{major}.{minor}.{patch}", f"{major}.{minor}.{int(patch) + 1}"
+
+
+def project_version() -> str:
+    match = re.search(
+        r'^version = "([^"]+)"$',
+        (ROOT / "pyproject.toml").read_text(encoding="utf-8"),
+        re.M,
+    )
+    if not match:
+        raise ValueError("pyproject.toml has no project version")
+    return match.group(1)
+
+
+def replace_once(path: Path, pattern: str, replacement: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    updated, count = re.subn(pattern, replacement, text, flags=re.M)
+    if count != 1:
+        raise ValueError(f"Expected one match for {pattern!r} in {path}, got {count}")
+    path.write_text(updated, encoding="utf-8")
+
+
+def bump_version(old: str, new: str) -> None:
+    escaped = re.escape(old)
+    replace_once(
+        ROOT / "pyproject.toml", rf'^version = "{escaped}"$', f'version = "{new}"'
+    )
+    replace_once(
+        ROOT / "backend" / "app" / "__init__.py",
+        rf'^__version__ = "{escaped}"$',
+        f'__version__ = "{new}"',
+    )
+    replace_once(
+        ROOT / "uv.lock",
+        rf'^(name = "immich-convert-originals"\n)version = "{escaped}"$',
+        rf'\g<1>version = "{new}"',
+    )
+    replace_once(
+        ROOT / "DOCKER_LICENSES.md",
+        rf"\[{escaped} source and notices\]\((\S+?)/download/v{escaped}/(\S+?)-v{escaped}-source-notices\.md\)",
+        rf"[{new} source and notices](\g<1>/download/v{new}/\g<2>-v{new}-source-notices.md)",
+    )
+
+
+def fixed_summary(fixed: list[Vulnerability]) -> str:
+    counts = defaultdict(int)
+    for vulnerability in fixed:
+        counts[vulnerability.severity.lower()] += 1
+    parts = [
+        f"{counts[level]} {level}" for level in ("critical", "high") if counts[level]
+    ]
+    noun = "vulnerability" if len(fixed) == 1 else "vulnerabilities"
+    return f"{' and '.join(parts)} {noun}"
+
+
+def changelog_entry(
+    released: str,
+    version: str,
+    date: str,
+    repository: str,
+    fixed: list[Vulnerability],
+    rebuilt_packages: dict[tuple[str, str], str],
+    dependency_changes: list[tuple[str, str, str, str]],
+) -> str:
+    by_package: dict[tuple[str, str], list[Vulnerability]] = defaultdict(list)
+    for vulnerability in fixed:
+        by_package[(vulnerability.kind, vulnerability.package)].append(vulnerability)
+
+    lines = [
+        f"## [v{version}] - {date}",
+        "",
+        f"Rebuilt on current packages, which fixes {fixed_summary(fixed)}.",
+        "",
+        "### Security",
+        "",
+    ]
+    for key in sorted(by_package, key=lambda k: (kind_order(k[0]), k[1])):
+        found = sorted(by_package[key], key=sort_key)
+        identifiers = ", ".join(
+            f"{v.identifier} ({v.severity.lower()})" for v in found[:3]
+        )
+        if len(found) > 3:
+            identifiers += f" and {len(found) - 3} more"
+        before = ", ".join(sorted({v.installed for v in found}))
+        after = rebuilt_packages.get(key, "removed")
+        lines.append(f"- {key[1]} {before} → {after}: {identifiers}.")
+
+    if dependency_changes:
+        listed = ", ".join(
+            f"{name} {before} → {after}"
+            for _, name, before, after in dependency_changes
+        )
+        lines += ["", "### Dependencies", "", f"- {listed}."]
+
+    lines += [
+        "",
+        "### Documentation & Links",
+        "",
+        f"- [README](https://github.com/{repository}#readme)",
+        f"- [Full changelog](https://github.com/{repository}/compare/v{released}...v{version})",
+        "",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def add_changelog_entry(entry: str) -> None:
+    path = ROOT / "CHANGELOG.md"
+    text = path.read_text(encoding="utf-8")
+    position = text.find("\n## [")
+    if position == -1:
+        raise ValueError("CHANGELOG.md has no release heading")
+    path.write_text(
+        text[: position + 1] + entry + text[position + 1 :], encoding="utf-8"
+    )
+
+
+def vulnerability_table(
+    found: list[Vulnerability], rebuilt: dict[tuple[str, str], str] | None = None
+) -> list[str]:
+    """Rows for vulnerabilities of the release, or of the rebuild without rebuilt."""
+    if rebuilt is None:
+        lines = [
+            "| Vulnerability | Severity | Package | Rebuild | Fixed in |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+    else:
+        lines = [
+            "| Vulnerability | Severity | Package | Released | Rebuild | Fixed in |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+    for v in sorted(found, key=sort_key):
+        columns = [f"[{v.identifier}]({v.url})", v.severity, v.package, v.installed]
+        if rebuilt is not None:
+            columns.append(rebuilt.get((v.kind, v.package), "removed"))
+        columns.append(v.fixed_in)
+        lines.append(f"| {' | '.join(columns)} |")
+    return lines
+
+
+def pull_request_body(
+    released: str,
+    version: str,
+    image: str,
+    fixed: list[Vulnerability],
+    remaining: list[Vulnerability],
+    changes: list[tuple[str, str, str, str]],
+    rebuilt_packages: dict[tuple[str, str], str],
+    commits: list[str],
+    scanner: str,
+) -> str:
+    lines = [
+        f"The weekly release check found {fixed_summary(fixed)} in `{image}` "
+        f"that a rebuild of `main` fixes. This PR prepares v{version} for that rebuild.",
+        "",
+        "## Fixed by the rebuild",
+        "",
+        *vulnerability_table(fixed, rebuilt_packages),
+    ]
+    if remaining:
+        lines += [
+            "",
+            "## Still open after the rebuild",
+            "",
+            "These have a fix, but a rebuild of main does not pick it up yet: the base image or Alpine has not shipped it, or the package is pinned.",
+            "",
+            *vulnerability_table(remaining),
+        ]
+    for kind, title in PACKAGE_KINDS.items():
+        rows = [c for c in changes if c[0] == kind]
+        if not rows:
+            continue
+        lines += [
+            "",
+            f"<details><summary>{title} that change ({len(rows)})</summary>",
+            "",
+            f"| Package | v{released} | Rebuild |",
+            "| --- | --- | --- |",
+            *(f"| {name} | {before} | {after} |" for _, name, before, after in rows),
+            "",
+            "</details>",
+        ]
+    lines += ["", f"## Commits on main since v{released}", ""]
+    lines += [f"- {commit}" for commit in commits] or ["- None"]
+    lines += [
+        "",
+        "## Before merging",
+        "",
+        "- Check the CHANGELOG entry, especially when main carries other changes since the last release.",
+        f"- After merging, tag `v{version}` on main as usual. The tag build publishes the image and the source notices.",
+        "",
+        f"Scanned with {scanner} on linux/amd64, high and critical vulnerabilities that have a fix only. "
+        "The workflow updates this open PR each week and opens a new one if it was closed while a fix is still available.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("released_tag", help="latest release tag, such as v2.11.1")
+    parser.add_argument(
+        "released_scan", type=Path, help="Trivy JSON of the release image"
+    )
+    parser.add_argument(
+        "rebuilt_scan", type=Path, help="Trivy JSON of the rebuilt image"
+    )
+    parser.add_argument("--date", required=True)
+    parser.add_argument("--repository", required=True, help="owner/name")
+    parser.add_argument("--image", required=True, help="scanned release image")
+    parser.add_argument("--scanner", default="Trivy")
+    parser.add_argument("--commits", type=Path, help="git log --oneline since the tag")
+    parser.add_argument(
+        "--body", type=Path, required=True, help="where to write the PR body"
+    )
+    args = parser.parse_args()
+
+    released_scan, rebuilt_scan = (
+        load_scan(args.released_scan),
+        load_scan(args.rebuilt_scan),
+    )
+    released_vulnerabilities = vulnerabilities(released_scan)
+    rebuilt_vulnerabilities = vulnerabilities(rebuilt_scan)
+    fixed = [
+        v
+        for key, v in released_vulnerabilities.items()
+        if key not in rebuilt_vulnerabilities
+    ]
+    remaining = list(rebuilt_vulnerabilities.values())
+    print(f"fixed={len(fixed)}")
+    print(f"remaining={len(remaining)}")
+    if not fixed:
+        print("status=up-to-date")
+        return
+
+    released, version = next_patch(args.released_tag)
+    current = project_version()
+    if current != released:
+        # main already carries another version: a release is being prepared by hand.
+        print("status=release-in-progress")
+        print(f"version={current}")
+        return
+
+    rebuilt_packages = packages(rebuilt_scan)
+    changes = package_changes(packages(released_scan), rebuilt_packages)
+    dependency_changes = [
+        change
+        for change in package_changes(
+            packages(released_scan, app_only=True),
+            packages(rebuilt_scan, app_only=True),
+        )
+        if change[0] == "lang-pkgs"
+    ]
+    commits = (
+        args.commits.read_text(encoding="utf-8").splitlines() if args.commits else []
+    )
+    bump_version(released, version)
+    add_changelog_entry(
+        changelog_entry(
+            released,
+            version,
+            args.date,
+            args.repository,
+            fixed,
+            rebuilt_packages,
+            dependency_changes,
+        )
+    )
+    args.body.write_text(
+        pull_request_body(
+            released,
+            version,
+            args.image,
+            fixed,
+            remaining,
+            changes,
+            rebuilt_packages,
+            [c for c in commits if c.strip()],
+            args.scanner,
+        ),
+        encoding="utf-8",
+    )
+    print("status=prepared")
+    print(f"version={version}")
+
+
+if __name__ == "__main__":
+    main()
