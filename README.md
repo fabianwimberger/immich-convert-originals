@@ -39,6 +39,8 @@ JPEG XL shrinks photos by 20-40% and AV1 shrinks videos by 30-50% with no visibl
 
 Open `http://localhost:8000` afterwards and enter the Immich URL and API key on the Settings page. The URL must include the `/api` suffix, e.g. `https://photos.example.com/api`.
 
+Requires Immich v3.2 or newer: the app pages through search results with the cursor-based search API that Immich added in v3.2.
+
 ### Option 1: Prebuilt Docker Image (Recommended)
 
 Multi-arch image (`linux/amd64`, `linux/arm64`).
@@ -148,6 +150,7 @@ They apply to both the first pass and the retry pass, and to live photo videos w
 | Symptom | Cause / fix |
 |---------|-------------|
 | Connection test fails with a 404 | The Immich URL must point at the API root and include the `/api` suffix, e.g. `http://immich:2283/api` or `https://photos.example.com/api`. |
+| Connection test fails with "did not return a search cursor" | Immich is older than v3.2. Update Immich; older versions ignore the search filter this app sends. |
 | Connection fails on a self-signed certificate | Enable **Allow insecure SSL certificates (self-signed)** in Settings → Connection. This disables TLS certificate verification. Only use it for a trusted server. |
 | Connection test or uploads fail with 401/403 | The API key is missing a needed scope. Create it with asset read **and** asset upload permissions in Immich → Account Settings → API Keys; a read-only key authenticates but fails on upload. |
 | Assets shared by a partner are skipped | They belong to another account, so the API key can't replace them in upload mode; they're skipped instead of failing. Local output mode can still convert them. |

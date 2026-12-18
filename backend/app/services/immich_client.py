@@ -49,6 +49,75 @@ class Asset:
         )
 
 
+# The structured search shape (filter/orderBy/cursor) arrived in Immich v3.2;
+# the page-numbered flat fields it replaces are on their way out in v4.
+MIN_IMMICH_VERSION = "v3.2.0"
+
+# Immich allows up to 1000 per page.
+SEARCH_PAGE_SIZE = 500
+
+SEARCH_ORDER = {"field": "fileCreatedAt", "direction": "desc"}
+
+
+@dataclass(frozen=True)
+class SearchPage:
+    """One page of search results and the cursor for the next one (None on
+    the last page)."""
+
+    items: list[Asset]
+    next_cursor: str | None
+
+
+def _search_filter(
+    asset_type: str | None = None,
+    album_id: str | None = None,
+    with_archived: bool = False,
+    with_deleted: bool = False,
+    original_filename: str | None = None,
+    original_path: str | None = None,
+    taken_after: str | None = None,
+    taken_before: str | None = None,
+) -> dict[str, Any]:
+    """Build a structured search filter that matches what the deprecated
+    flat fields used to select."""
+    search_filter: dict[str, Any] = {}
+    if asset_type:
+        search_filter["type"] = {"eq": asset_type}
+    if album_id:
+        search_filter["albumIds"] = {"any": [album_id]}
+
+    # Immich has no "exclude archived" flag; restrict to timeline visibility
+    # instead. Otherwise everything except locked (pin-protected) assets,
+    # which this tool must never touch. Immich already leaves locked assets
+    # out for API keys, but say it explicitly.
+    if with_archived:
+        search_filter["visibility"] = {"ne": "locked"}
+    else:
+        search_filter["visibility"] = {"eq": "timeline"}
+
+    # Unlike the old withDeleted flag, the structured filter includes trashed
+    # assets unless told otherwise.
+    if not with_deleted:
+        search_filter["trashedAt"] = {"eq": None}
+
+    # The flat fields matched these as case-insensitive substrings; "like"
+    # does the same.
+    if original_filename and original_filename.strip():
+        search_filter["originalFileName"] = {"like": original_filename.strip()}
+    if original_path:
+        search_filter["originalPath"] = {"like": original_path}
+
+    taken_at: dict[str, str] = {}
+    if taken_after:
+        taken_at["gte"] = taken_after
+    if taken_before:
+        taken_at["lte"] = taken_before
+    if taken_at:
+        search_filter["takenAt"] = taken_at
+
+    return search_filter
+
+
 class ImmichClient:
     """Client for Immich HTTP API."""
 
@@ -165,8 +234,31 @@ class ImmichClient:
 
     def search_assets(
         self,
-        page: int,
         size: int,
+        asset_type: str,
+        cursor: str | None = None,
+        with_archived: bool = False,
+        with_deleted: bool = False,
+        original_filename: str | None = None,
+        original_path: str | None = None,
+        taken_after: str | None = None,
+        taken_before: str | None = None,
+    ) -> SearchPage:
+        """Fetch one page of search results. Pass the previous page's
+        ``next_cursor`` as ``cursor`` to get the page after it."""
+        search_filter = _search_filter(
+            asset_type=asset_type,
+            with_archived=with_archived,
+            with_deleted=with_deleted,
+            original_filename=original_filename,
+            original_path=original_path,
+            taken_after=taken_after,
+            taken_before=taken_before,
+        )
+        return self._search_page(search_filter, size, cursor, "Search failed")
+
+    def search_all_assets(
+        self,
         asset_type: str,
         with_archived: bool = False,
         with_deleted: bool = False,
@@ -175,38 +267,93 @@ class ImmichClient:
         taken_after: str | None = None,
         taken_before: str | None = None,
     ) -> list[Asset]:
+        """Fetch every asset that matches the filters, following the cursor
+        until Immich reports there is no next page."""
+        search_filter = _search_filter(
+            asset_type=asset_type,
+            with_archived=with_archived,
+            with_deleted=with_deleted,
+            original_filename=original_filename,
+            original_path=original_path,
+            taken_after=taken_after,
+            taken_before=taken_before,
+        )
+        return self._search_all(search_filter, "Search failed")
+
+    def _search_page(
+        self,
+        search_filter: dict[str, Any],
+        size: int,
+        cursor: str | None,
+        error_prefix: str,
+    ) -> SearchPage:
+        """POST /search/metadata in the structured shape (Immich v3.2+).
+
+        The structured shape (``filter``/``orderBy``/``cursor``) cannot be
+        mixed with the deprecated flat fields such as ``type``, ``page`` or
+        ``withDeleted``: Immich answers 400 when they are combined.
+        """
         url = urljoin(self.api_base, "search/metadata")
-
         body: dict[str, Any] = {
-            "type": asset_type,
-            "page": page,
+            "filter": search_filter,
+            "orderBy": SEARCH_ORDER,
             "size": size,
-            "order": "desc",
-            "withDeleted": with_deleted,
         }
-        if not with_archived:
-            # Immich has no "exclude archived" flag; restrict to timeline
-            # visibility instead. Omitting this when with_archived=True
-            # returns everything except locked (pin-protected) assets,
-            # which this tool must never touch.
-            body["visibility"] = "timeline"
-
-        if original_filename:
-            body["originalFileName"] = original_filename
-        if original_path:
-            body["originalPath"] = original_path
-        if taken_after:
-            body["takenAfter"] = taken_after
-        if taken_before:
-            body["takenBefore"] = taken_before
+        if cursor:
+            body["cursor"] = cursor
 
         response = self._request_with_retry("POST", url, json=body)
         if response.status_code != 200:
-            raise RuntimeError(f"Search failed: HTTP {response.status_code}")
+            raise RuntimeError(f"{error_prefix}: HTTP {response.status_code}")
 
-        data = response.json()
-        items = data.get("assets", {}).get("items", [])
-        return [Asset.from_dict(item) for item in items]
+        result = response.json().get("assets", {})
+        if "nextCursor" not in result:
+            # Immich before v3.2 ignores the structured filter and returns
+            # an unfiltered first page without a cursor. Acting on that
+            # would mean converting assets nobody selected.
+            raise RuntimeError(
+                f"{error_prefix}: Immich did not return a search cursor. "
+                f"This app needs Immich {MIN_IMMICH_VERSION} or newer."
+            )
+        items = [Asset.from_dict(item) for item in result.get("items", [])]
+        return SearchPage(items=items, next_cursor=result.get("nextCursor"))
+
+    def _search_all(
+        self, search_filter: dict[str, Any], error_prefix: str
+    ) -> list[Asset]:
+        """Follow ``nextCursor`` until it is null.
+
+        ``nextCursor`` alone decides whether there is more: a page shorter
+        than the page size does not end the loop while Immich still returns
+        a cursor, so a lower page-size cap on the server cannot silently
+        truncate a run. As a safety net the loop also stops on an empty page,
+        on a cursor that does not advance, and on a page that brings no
+        asset that was not already seen: a future API change that ignores
+        the cursor and keeps returning the first page must end the loop
+        instead of appending the same assets forever.
+        """
+        assets: list[Asset] = []
+        seen: set[str] = set()
+        cursor: str | None = None
+        while True:
+            page = self._search_page(
+                search_filter, SEARCH_PAGE_SIZE, cursor, error_prefix
+            )
+            new_items = [a for a in page.items if a.id not in seen]
+            if page.items and not new_items:
+                logger.warning(
+                    "Search returned a page of assets that were all seen "
+                    "before; stopping after %d assets. The Immich search API "
+                    "may have changed.",
+                    len(assets),
+                )
+                break
+            assets.extend(new_items)
+            seen.update(a.id for a in new_items)
+            if page.next_cursor is None or page.next_cursor == cursor or not page.items:
+                break
+            cursor = page.next_cursor
+        return assets
 
     def get_thumbnail(
         self, asset_id: str, size: str = "thumbnail"
@@ -301,7 +448,7 @@ class ImmichClient:
     def test_connection(self) -> tuple[bool, str | None]:
         """Test API connection and permissions."""
         try:
-            self.search_assets(page=1, size=1, asset_type="IMAGE")
+            self.search_assets(size=1, asset_type="IMAGE")
             return True, None
         except Exception as e:
             return False, str(e)
@@ -580,28 +727,12 @@ class ImmichClient:
         return albums
 
     def get_album_assets(self, album_id: str) -> list[Asset]:
-        """Get all assets from a specific album.
+        """Get all assets from a specific album, including trashed ones.
 
         Immich no longer returns an `assets` array from GET /albums/{id};
         the album's assets must be fetched via search instead.
         """
-        url = urljoin(self.api_base, "search/metadata")
-        assets: list[Asset] = []
-        page = 1
-        while True:
-            body = {
-                "albumIds": [album_id],
-                "page": page,
-                "size": 500,
-                "order": "desc",
-                "withDeleted": True,
-            }
-            response = self._request_with_retry("POST", url, json=body)
-            if response.status_code != 200:
-                raise RuntimeError(f"Failed to get album: HTTP {response.status_code}")
-            items = response.json().get("assets", {}).get("items", [])
-            if not items:
-                break
-            assets.extend(Asset.from_dict(item) for item in items)
-            page += 1
-        return assets
+        return self._search_all(
+            _search_filter(album_id=album_id, with_archived=True, with_deleted=True),
+            "Failed to get album",
+        )

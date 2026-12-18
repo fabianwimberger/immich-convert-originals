@@ -17,6 +17,10 @@ from sqlalchemy import delete
 from app.services.immich_client import ImmichClient
 
 
+ADMIN_EMAIL = "admin@example.com"
+ADMIN_PASSWORD = "admin-password-123"
+
+
 def _get_free_port() -> int:
     """Find a free TCP port on localhost."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -139,8 +143,8 @@ def immich_stack() -> Generator[str, None, None]:
 @pytest.fixture(scope="session")
 def admin_client(immich_stack: str) -> ImmichClient:
     api_base = immich_stack
-    admin_email = "admin@example.com"
-    admin_password = "admin-password-123"
+    admin_email = ADMIN_EMAIL
+    admin_password = ADMIN_PASSWORD
 
     # Sign up admin
     signup_resp = requests.post(

@@ -211,7 +211,7 @@ class TestConnectionCheck:
         responses.add(
             responses.POST,
             "https://immich.example.com/api/search/metadata",
-            json={"assets": {"items": []}},
+            json={"assets": {"items": [], "nextCursor": None}},
         )
         responses.add(
             responses.GET,
@@ -277,7 +277,7 @@ class TestConnectionCheck:
         responses.add(
             responses.POST,
             "https://saved.example.com/api/search/metadata",
-            json={"assets": {"items": []}},
+            json={"assets": {"items": [], "nextCursor": None}},
         )
         resp = await client.post("/api/settings/test-connection", json={})
         assert resp.json()["ok"] is True
