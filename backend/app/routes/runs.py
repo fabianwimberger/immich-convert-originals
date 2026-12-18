@@ -239,6 +239,46 @@ async def retry_failed(run_id: int, db: AsyncSession = Depends(get_db)):
     return RunResponse.from_run(run)
 
 
+@router.post("/{run_id}/apply-preview", response_model=RunResponse)
+async def apply_preview(run_id: int, db: AsyncSession = Depends(get_db)):
+    """Start a real run for the assets a completed dry run proposed to convert,
+    using the same snapshot the dry run used."""
+    result = await db.execute(select(Run).where(Run.id == run_id))
+    source_run = result.scalar_one_or_none()
+    if source_run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    if not source_run.dry_run:
+        raise HTTPException(status_code=400, detail="Only a dry run can be applied")
+    if source_run.status != "completed":
+        raise HTTPException(
+            status_code=400, detail="Finish the dry run before applying it"
+        )
+
+    outcomes_result = await db.execute(
+        select(AssetOutcome.asset_id)
+        .where(AssetOutcome.run_id == run_id)
+        .where(AssetOutcome.status == "dry_run_preview")
+        .distinct()
+    )
+    preview_ids = [row[0] for row in outcomes_result.all()]
+    if not preview_ids:
+        raise HTTPException(
+            status_code=400, detail="This dry run proposed no conversions"
+        )
+
+    cfg = json.loads(source_run.config_snapshot)
+    cfg["dry_run"] = False
+    cfg["asset_ids"] = preview_ids
+
+    run = Run(status="queued", config_snapshot=json.dumps(cfg), dry_run=False)
+    db.add(run)
+    await db.commit()
+    await db.refresh(run)
+
+    await run_queue.add_run(run.id)
+    return RunResponse.from_run(run)
+
+
 @router.get("/{run_id}/export-failures")
 async def export_failures(run_id: int, db: AsyncSession = Depends(get_db)):
     """CSV of this run's non-final-status asset outcomes."""
