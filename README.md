@@ -32,7 +32,7 @@ JPEG XL shrinks photos by 20-40% and AV1 shrinks videos by 30-50% with no visibl
 - **Live and motion photos** — the still is converted and stays linked to its video; motion photos with an embedded video (Google, Samsung, OnePlus) are stored as the still alone; re-encoding the video to the target codec is optional and off by default; local-only mode saves the video next to the still
 - **Retry and resume** — retries with more compression if the output is larger than the original; a later run skips assets already converted
 - **Run history** — per-asset outcomes for every run; retry only the failures or export them as CSV
-- **Dry-run and live progress** — preview what a run would do; progress arrives over WebSocket
+- **Dry-run and live progress** — preview what a run would do, then apply a completed dry run to convert the proposed assets; progress arrives over WebSocket
 - **Settings in the UI** — connection, formats, quality, output mode, and retry behavior; no restart or `.env` file
 
 ## Quick Start
