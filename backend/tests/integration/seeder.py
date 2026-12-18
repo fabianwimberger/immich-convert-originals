@@ -281,16 +281,8 @@ def _existing_library(client: ImmichClient) -> dict[str, Any] | None:
     image_ids: dict[str, str] = {}
     video_ids: dict[str, str] = {}
     for asset_type, bucket in (("IMAGE", image_ids), ("VIDEO", video_ids)):
-        page = 1
-        while True:
-            assets = client.search_assets(
-                page=page, size=500, asset_type=asset_type, with_archived=True
-            )
-            if not assets:
-                break
-            for a in assets:
-                bucket.setdefault(a.original_file_name, a.id)
-            page += 1
+        for a in client.search_all_assets(asset_type=asset_type, with_archived=True):
+            bucket.setdefault(a.original_file_name, a.id)
 
     expected_images = set(IMAGE_NAMES)
     expected_videos = set(VIDEO_NAMES)

@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.12.0] - 2026-12-18
+
+Completed dry runs can be applied as real runs, and Immich search uses cursor pagination for Immich v4.
+
+### Features
+
+- Completed dry runs have a Convert action in the History list, the run detail and the finished dry-run summary. It shows the target formats, output mode, retry setting and concurrency the dry run used, then starts a real run for the assets it proposed to convert with the same saved settings.
+
+### Fixes
+
+- Library search and Browse paging now use Immich's cursor-based search API instead of the deprecated `page` field. Immich v3.2 or newer is required.
+- Browse paging drops stale page cursors after the library changes, so refreshed pages do not skip or repeat assets.
+
+### Testing
+
+- Integration tests pass against Immich v3.3.6.
+
+### Dependencies
+
+- FastAPI 0.165.1 → 0.167.0, uvicorn 0.55.0 → 0.56.0, SQLAlchemy 2.1.9 → 2.1.10.
+- ruff 0.17.6 → 0.17.7.
+
+### Documentation & Links
+
+- [README](https://github.com/fabianwimberger/immich-convert-originals#readme)
+- [Full changelog](https://github.com/fabianwimberger/immich-convert-originals/compare/v2.11.1...v2.12.0)
+
 ## [v2.11.1] - 2026-12-13
 
 Converted videos keep the metadata ffmpeg drops, such as the camera model.

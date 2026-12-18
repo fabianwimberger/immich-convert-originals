@@ -1,6 +1,7 @@
 """Asset browsing: search/filter/paginate the Immich library, thumbnail proxy."""
 
 import asyncio
+import hashlib
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -61,6 +62,88 @@ def _store_thumbnail(asset_id: str, content: bytes, content_type: str) -> None:
             _thumbnail_cache.popitem(last=False)
 
 
+# The Browse UI pages by number, Immich by cursor. Remember where each page
+# starts so Next/Previous cost one search call. On Immich v4 a cursor is a
+# keyset position (taken date + asset id); on v3.2-v3.3 it is an encoded
+# offset. A cached cursor can shift a page boundary when the library changes
+# between requests, so fetching page 1 drops cached pages after page 2.
+# Keyed per query; the oldest queries and each query's oldest pages are
+# dropped first.
+_CURSOR_CACHE_QUERIES = 64
+_CURSOR_CACHE_PAGES = 64
+_page_cursors: OrderedDict[tuple, OrderedDict[int, str]] = OrderedDict()
+_page_cursors_lock = Lock()
+
+
+def _start_point(query_key: tuple, page: int) -> tuple[int, str | None]:
+    """The nearest page at or before ``page`` whose start cursor is known.
+    Page 1 needs no cursor."""
+    with _page_cursors_lock:
+        cursors = _page_cursors.get(query_key)
+        if cursors is not None:
+            _page_cursors.move_to_end(query_key)
+            known = [p for p in cursors if p <= page]
+            if known:
+                start = max(known)
+                cursors.move_to_end(start)
+                return start, cursors[start]
+    return 1, None
+
+
+def _remember_cursor(query_key: tuple, page: int, cursor: str) -> None:
+    with _page_cursors_lock:
+        cursors = _page_cursors.get(query_key)
+        if cursors is None:
+            cursors = OrderedDict()
+            _page_cursors[query_key] = cursors
+        else:
+            _page_cursors.move_to_end(query_key)
+        cursors[page] = cursor
+        cursors.move_to_end(page)
+        while len(cursors) > _CURSOR_CACHE_PAGES:
+            cursors.popitem(last=False)
+        while len(_page_cursors) > _CURSOR_CACHE_QUERIES:
+            _page_cursors.popitem(last=False)
+
+
+def _forget_cursors_after(query_key: tuple, page: int) -> None:
+    """Drop cached page starts after ``page`` so a fresh chain rebuilds them."""
+    with _page_cursors_lock:
+        cursors = _page_cursors.get(query_key)
+        if not cursors:
+            return
+        for p in [p for p in cursors if p > page]:
+            del cursors[p]
+        if not cursors:
+            _page_cursors.pop(query_key, None)
+
+
+def _search_page(
+    client: ImmichClient,
+    query_key: tuple,
+    page: int,
+    size: int,
+    filters: dict,
+) -> tuple[list[Asset], bool]:
+    """Return the assets on ``page`` and whether a next page exists, walking
+    forward from the nearest known page when needed."""
+    current, cursor = _start_point(query_key, page)
+    while True:
+        result = client.search_assets(size=size, cursor=cursor, **filters)
+        if current == 1:
+            # A fresh chain may have moved; later cached starts are stale.
+            _forget_cursors_after(query_key, 2 if result.next_cursor else 1)
+        if result.next_cursor:
+            _remember_cursor(query_key, current + 1, result.next_cursor)
+        if current == page:
+            return result.items, result.next_cursor is not None
+        if result.next_cursor is None:
+            # The library has fewer pages than requested.
+            return [], False
+        cursor = result.next_cursor
+        current += 1
+
+
 @router.get("", response_model=AssetListResponse)
 async def list_assets(
     asset_type: str = Query("IMAGE", pattern="^(IMAGE|VIDEO)$"),
@@ -86,18 +169,22 @@ async def list_assets(
             page_assets = filtered[start : start + size]
             has_more = start + size < len(filtered)
         else:
-            page_assets = await asyncio.to_thread(
-                client.search_assets,
-                page=page,
-                size=size,
-                asset_type=asset_type,
-                with_archived=include_archived,
-                with_deleted=include_deleted,
-                original_filename=original_filename,
-                taken_after=taken_after,
-                taken_before=taken_before,
+            filters = {
+                "asset_type": asset_type,
+                "with_archived": include_archived,
+                "with_deleted": include_deleted,
+                "original_filename": original_filename,
+                "taken_after": taken_after,
+                "taken_before": taken_before,
+            }
+            # Cursors are positions in one account's library: keep them per
+            # server and API key, so switching accounts never reuses another
+            # account's page boundaries.
+            account = hashlib.sha256(client.api_key.encode()).hexdigest()
+            query_key = (client.api_base, account, size, *sorted(filters.items()))
+            page_assets, has_more = await asyncio.to_thread(
+                _search_page, client, query_key, page, size, filters
             )
-            has_more = len(page_assets) == size
     except RuntimeError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
 

@@ -1,5 +1,7 @@
 """Tests for the asset browsing API routes."""
 
+import json
+
 import pytest
 import responses
 
@@ -11,6 +13,44 @@ def _clear_thumbnail_cache():
     assets_route._thumbnail_cache.clear()
     yield
     assets_route._thumbnail_cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _clear_cursor_cache():
+    assets_route._page_cursors.clear()
+    yield
+    assets_route._page_cursors.clear()
+
+
+SEARCH_URL = "https://immich.example.com/api/search/metadata"
+
+
+def _page(ids: list[str], next_cursor: str | None) -> dict:
+    return {
+        "assets": {
+            "items": [
+                {
+                    "id": i,
+                    "originalFileName": f"{i}.jpg",
+                    "originalPath": f"/p/{i}.jpg",
+                    "originalMimeType": "image/jpeg",
+                    "type": "IMAGE",
+                    "fileCreatedAt": "2023-01-01T00:00:00Z",
+                    "fileModifiedAt": "2023-01-01T00:00:00Z",
+                }
+                for i in ids
+            ],
+            "nextCursor": next_cursor,
+        }
+    }
+
+
+def _sent_cursors() -> list[str | None]:
+    return [
+        json.loads(c.request.body).get("cursor")
+        for c in responses.calls
+        if c.request.url == SEARCH_URL
+    ]
 
 
 async def _configure_connection(client):
@@ -57,7 +97,8 @@ class TestListAssets:
                             "fileCreatedAt": "2023-01-01T00:00:00Z",
                             "fileModifiedAt": "2023-01-01T00:00:00Z",
                         },
-                    ]
+                    ],
+                    "nextCursor": None,
                 }
             },
         )
@@ -88,14 +129,15 @@ class TestListAssets:
                             "fileModifiedAt": "2023-01-01T00:00:00Z",
                         }
                         for i in range(3)
-                    ]
+                    ],
+                    "nextCursor": None,
                 }
             },
         )
         responses.add(
             responses.POST,
             "https://immich.example.com/api/search/metadata",
-            json={"assets": {"items": []}},
+            json={"assets": {"items": [], "nextCursor": None}},
         )
         resp = await client.get(
             "/api/assets",
@@ -104,6 +146,149 @@ class TestListAssets:
         data = resp.json()
         assert len(data["items"]) == 2
         assert data["has_more"] is True
+
+    @responses.activate
+    async def test_has_more_follows_next_cursor(self, client):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], None))
+        resp = await client.get(
+            "/api/assets", params={"asset_type": "IMAGE", "size": 2}
+        )
+        data = resp.json()
+        # A full page is not proof of a next page any more.
+        assert [i["id"] for i in data["items"]] == ["a1", "a2"]
+        assert data["has_more"] is False
+
+    @responses.activate
+    async def test_next_and_previous_reuse_page_cursors(self, client):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], "c2"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3", "a4"], "c3"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a5"], None))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3", "a4"], "c3"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], "c2"))
+        params = {"asset_type": "IMAGE", "size": 2}
+
+        pages = []
+        for page in (1, 2, 3, 2, 1):
+            resp = await client.get("/api/assets", params={**params, "page": page})
+            pages.append(resp.json())
+
+        assert [[i["id"] for i in p["items"]] for p in pages] == [
+            ["a1", "a2"],
+            ["a3", "a4"],
+            ["a5"],
+            ["a3", "a4"],
+            ["a1", "a2"],
+        ]
+        assert [p["has_more"] for p in pages] == [True, True, False, True, True]
+        assert [p["page"] for p in pages] == [1, 2, 3, 2, 1]
+        # One search per page view; going back reuses page 2's cursor, and
+        # back on page 1 the search starts without one.
+        assert _sent_cursors() == [None, "c2", "c3", "c2", None]
+
+    @responses.activate
+    async def test_jumping_ahead_walks_from_nearest_known_page(self, client):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], "c2"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3", "a4"], "c3"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a5", "a6"], "c4"))
+        resp = await client.get(
+            "/api/assets", params={"asset_type": "IMAGE", "size": 2, "page": 3}
+        )
+        data = resp.json()
+        assert [i["id"] for i in data["items"]] == ["a5", "a6"]
+        assert data["has_more"] is True
+        assert _sent_cursors() == [None, "c2", "c3"]
+
+    @responses.activate
+    async def test_page_past_the_end_is_empty(self, client):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1"], None))
+        resp = await client.get(
+            "/api/assets", params={"asset_type": "IMAGE", "size": 2, "page": 4}
+        )
+        data = resp.json()
+        assert data["items"] == []
+        assert data["has_more"] is False
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    async def test_cursors_are_kept_per_query(self, client):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1"], "image-c2"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["v1"], "video-c2"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["v2"], None))
+        await client.get("/api/assets", params={"asset_type": "IMAGE", "size": 1})
+        # Page 2 of another filter must not start at the image cursor.
+        resp = await client.get(
+            "/api/assets", params={"asset_type": "VIDEO", "size": 1, "page": 2}
+        )
+        assert [i["id"] for i in resp.json()["items"]] == ["v2"]
+        assert _sent_cursors() == [None, None, "video-c2"]
+
+    @responses.activate
+    async def test_cursors_are_kept_per_api_key(self, client):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1"], "key-a-c2"))
+        await client.get("/api/assets", params={"asset_type": "IMAGE", "size": 1})
+        # Same server, another account.
+        await client.put("/api/settings", json={"immich_api_key": "other-key"})
+        responses.add(responses.POST, SEARCH_URL, json=_page(["b1"], "key-b-c2"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["b2"], None))
+        resp = await client.get(
+            "/api/assets", params={"asset_type": "IMAGE", "size": 1, "page": 2}
+        )
+        assert [i["id"] for i in resp.json()["items"]] == ["b2"]
+        # Page 2 of the other account walks from its own page 1.
+        assert _sent_cursors() == [None, None, "key-b-c2"]
+
+    async def test_cursor_cache_drops_oldest_query(self, monkeypatch):
+        monkeypatch.setattr(assets_route, "_CURSOR_CACHE_QUERIES", 2)
+        for n in range(3):
+            assets_route._remember_cursor(("q", n), 2, f"c{n}")
+        assert ("q", 0) not in assets_route._page_cursors
+        assert assets_route._start_point(("q", 2), 5) == (2, "c2")
+        assert assets_route._start_point(("q", 0), 5) == (1, None)
+
+    def test_cursor_cache_caps_pages_per_query(self, monkeypatch):
+        monkeypatch.setattr(assets_route, "_CURSOR_CACHE_PAGES", 2)
+        for page in (2, 3, 4):
+            assets_route._remember_cursor(("q",), page, f"c{page}")
+        cursors = assets_route._page_cursors[("q",)]
+        assert dict(cursors) == {3: "c3", 4: "c4"}
+        assert assets_route._start_point(("q",), 4) == (4, "c4")
+        assert assets_route._start_point(("q",), 2) == (1, None)
+
+    @responses.activate
+    async def test_refreshing_page_one_drops_stale_later_cursors(self, client):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], "c2-old"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3", "a4"], "c3"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a5", "a6"], "c4"))
+        params = {"asset_type": "IMAGE", "size": 2}
+        for page in (1, 2, 3):
+            resp = await client.get("/api/assets", params={**params, "page": page})
+            assert resp.status_code == 200
+
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], "c2-new"))
+        resp = await client.get("/api/assets", params={**params, "page": 1})
+        assert resp.status_code == 200
+        cursors = list(assets_route._page_cursors.values())
+        assert len(cursors) == 1
+        assert dict(cursors[0]) == {2: "c2-new"}
+
+        # A direct page 3 request now rebuilds from the fresh page 2 cursor.
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3", "a4"], "c3-new"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a5"], None))
+        resp = await client.get("/api/assets", params={**params, "page": 3})
+        assert [i["id"] for i in resp.json()["items"]] == ["a5"]
+        assert _sent_cursors()[-2:] == ["c2-new", "c3-new"]
+
+    def test_forget_cursors_after_removes_empty_query(self):
+        assets_route._remember_cursor(("q",), 2, "c2")
+        assets_route._forget_cursors_after(("q",), 1)
+        assert ("q",) not in assets_route._page_cursors
 
     @responses.activate
     async def test_upstream_error_returns_502(self, client, monkeypatch):

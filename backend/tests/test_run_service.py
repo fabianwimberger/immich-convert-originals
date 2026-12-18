@@ -25,6 +25,7 @@ class FakeClient:
     delete_result: tuple[bool, str | None] = (True, None)
     deleted_ids: list[str] = field(default_factory=list)
     search_pages: dict[str, list[list[Asset]]] = field(default_factory=dict)
+    search_kwargs: list[dict[str, Any]] = field(default_factory=list)
     album_assets: list[Asset] = field(default_factory=list)
     by_id: dict[str, Asset] = field(default_factory=dict)
     download_calls: int = 0
@@ -73,9 +74,9 @@ class FakeClient:
         self.deleted_ids.extend(asset_ids)
         return self.delete_result
 
-    def search_assets(self, page: int, size: int, asset_type: str, **kwargs: Any):
-        pages = self.search_pages.get(asset_type, [])
-        return pages[page - 1] if page <= len(pages) else []
+    def search_all_assets(self, asset_type: str, **kwargs: Any):
+        self.search_kwargs.append({"asset_type": asset_type, **kwargs})
+        return [a for page in self.search_pages.get(asset_type, []) for a in page]
 
     def get_album_assets(self, album_id: str):
         return self.album_assets
@@ -1455,6 +1456,36 @@ class TestResolveAssets:
         }
         result = await run_service._resolve_assets(client, cfg)
         assert [a.id for a in result] == ["a1"]
+
+    async def test_filter_based_search_covers_every_type_and_passes_filters(self):
+        image = _make_asset("i1")
+        video = _make_asset("v1", asset_type="VIDEO", file_name="c.mp4")
+        client = FakeClient(search_pages={"IMAGE": [[image]], "VIDEO": [[video]]})
+        cfg = {
+            **BASE_CFG,
+            "asset_ids": None,
+            "asset_types": "IMAGE,VIDEO",
+            "album_id": None,
+            "include_archived": True,
+            "include_deleted": False,
+            "original_filename": "IMG",
+            "taken_after": "2023-01-01T00:00:00Z",
+            "taken_before": "2023-12-31T23:59:59Z",
+            "skip_done_filter": True,
+        }
+        result = await run_service._resolve_assets(client, cfg)
+        assert [a.id for a in result] == ["i1", "v1"]
+        assert client.search_kwargs == [
+            {
+                "asset_type": atype,
+                "with_archived": True,
+                "with_deleted": False,
+                "original_filename": "IMG",
+                "taken_after": "2023-01-01T00:00:00Z",
+                "taken_before": "2023-12-31T23:59:59Z",
+            }
+            for atype in ("IMAGE", "VIDEO")
+        ]
 
     async def test_album_based_filters_by_type_and_date(self):
         a1 = _make_asset("a1", created_at="2023-01-01T00:00:00Z")
