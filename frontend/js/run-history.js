@@ -38,7 +38,6 @@ class RunHistory {
     const rows = this.runs
       .map((r) => {
         const pct = r.total_assets > 0 ? Math.round((r.processed_count / r.total_assets) * 100) : 0;
-        const canApply = r.dry_run && r.status === "completed" && r.success_count > 0;
         return `
           <tr class="run-row" data-id="${r.id}" tabindex="0">
             <td>#${r.id}${r.dry_run ? ' <span class="muted small">dry run</span>' : ""}</td>
@@ -54,11 +53,6 @@ class RunHistory {
             <td class="r num col-wide">${r.skipped_count}</td>
             <td class="r num">${r.failed_count}</td>
             <td class="r num col-wide">${savedLabel(r.input_bytes, r.output_bytes)}</td>
-            <td class="run-apply-cell">${
-              canApply
-                ? `<button class="btn btn--quiet btn--small" type="button" data-apply="${r.id}">Convert</button>`
-                : ""
-            }</td>
           </tr>
         `;
       })
@@ -67,7 +61,6 @@ class RunHistory {
     this.root.innerHTML = `
       <div class="toolbar">
         <span class="table-count">${this.runs.length} most recent runs</span>
-        <span id="history-apply-status" class="small" role="status"></span>
         <button id="btn-refresh-history" class="btn btn--quiet btn--small end" type="button">Refresh</button>
       </div>
       <div class="table-scroll">
@@ -82,7 +75,6 @@ class RunHistory {
               <th class="r col-wide">Skipped</th>
               <th class="r">Failed</th>
               <th class="r col-wide">Saved</th>
-              <th>Action</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -96,17 +88,10 @@ class RunHistory {
       const open = () => this.openRun(parseInt(row.dataset.id, 10));
       row.addEventListener("click", open);
       row.addEventListener("keydown", (event) => {
-        if (event.target !== row) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           open();
         }
-      });
-    });
-    this.root.querySelectorAll("[data-apply]").forEach((btn) => {
-      btn.addEventListener("click", (event) => {
-        event.stopPropagation();
-        this.applyPreview(parseInt(btn.dataset.apply, 10), btn, "#history-apply-status");
       });
     });
   }
@@ -121,11 +106,6 @@ class RunHistory {
     this.outcomes = outcomesResp.items;
     const run = this.runs.find((r) => r.id === runId);
     const failedCount = run ? run.failed_count : 0;
-    const applyHtml = applyPreviewHtml(run, {
-      buttonId: "btn-detail-apply-preview",
-      statusId: "detail-apply-status",
-    });
-    const applyNote = dryRunApplyNote(run);
 
     const rows = this.outcomes
       .map(
@@ -147,8 +127,6 @@ class RunHistory {
         <h2 class="h4">Run #${runId}</h2>
         <span class="small muted">${this.outcomes.length} outcomes</span>
       </div>
-      ${applyHtml}
-      ${applyNote}
       <div class="actions">
         <button id="btn-retry-failed" class="btn btn--quiet btn--small" type="button" ${failedCount ? "" : "disabled"}>Retry ${failedCount} failed</button>
         <a id="btn-export-failures" class="btn btn--text btn--small" href="/api/runs/${runId}/export-failures">Export failures CSV</a>
@@ -174,39 +152,6 @@ class RunHistory {
     const retryBtn = detail.querySelector("#btn-retry-failed");
     if (retryBtn) {
       retryBtn.addEventListener("click", () => this.retryFailed(runId));
-    }
-    const applyBtn = detail.querySelector("#btn-detail-apply-preview");
-    if (applyBtn) {
-      applyBtn.addEventListener("click", () =>
-        this.applyPreview(runId, applyBtn, "#detail-apply-status")
-      );
-    }
-  }
-
-  async applyPreview(runId, btn, statusSelector) {
-    const statusEl = this.root.querySelector(statusSelector || "#history-apply-status");
-    const label = btn ? btn.textContent : "";
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "Starting…";
-    }
-    if (statusEl) {
-      statusEl.textContent = "";
-      statusEl.className = "small";
-    }
-    try {
-      const newRun = await api.post(`/runs/${runId}/apply-preview`);
-      await this.refresh();
-      if (window.switchToActiveRun) await window.switchToActiveRun(newRun.id);
-    } catch (err) {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = label;
-      }
-      if (statusEl) {
-        statusEl.textContent = err.message;
-        statusEl.className = "small status status--fail";
-      }
     }
   }
 

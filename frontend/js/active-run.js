@@ -239,8 +239,6 @@ class ActiveRun {
         <span class="status status--fail">${r.failed_count} failed</span>
       </div>
       ${r.error_message ? `<p class="${statusClass("failed_error")}">${r.error_message}</p>` : ""}
-      ${applyPreviewHtml(r, { buttonId: "btn-apply-preview", statusId: "apply-preview-status" })}
-      ${dryRunApplyNote(r)}
       <div class="actions">
         ${
           canCancel
@@ -254,32 +252,6 @@ class ActiveRun {
     if (cancelBtn) cancelBtn.addEventListener("click", () => this.cancel());
     const backBtn = summary.querySelector("#btn-back-to-config");
     if (backBtn) backBtn.addEventListener("click", () => this.onBack && this.onBack());
-    const applyBtn = summary.querySelector("#btn-apply-preview");
-    if (applyBtn) applyBtn.addEventListener("click", () => this._applyPreview(applyBtn));
-  }
-
-  async _applyPreview(btn) {
-    const statusEl = this.root.querySelector("#apply-preview-status");
-    const label = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Starting…";
-    if (statusEl) {
-      statusEl.textContent = "";
-      statusEl.className = "apply-preview__status small";
-    }
-    try {
-      const newRun = await api.post(`/runs/${this.run.id}/apply-preview`);
-      if (typeof runHistory !== "undefined" && runHistory) runHistory.refresh();
-      if (window.refreshShell) window.refreshShell();
-      await this.show(newRun.id);
-    } catch (err) {
-      btn.disabled = false;
-      btn.textContent = label;
-      if (statusEl) {
-        statusEl.textContent = err.message;
-        statusEl.className = "apply-preview__status small status status--fail";
-      }
-    }
   }
 
   _renderLog() {

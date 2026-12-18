@@ -599,71 +599,6 @@ body {
   margin-bottom: var(--s-3);
 }
 
-.run-apply-cell {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.apply-preview {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem);
-  gap: var(--s-3) var(--s-5);
-  align-items: start;
-  margin: var(--s-4) 0;
-  padding: var(--s-3) var(--s-4);
-  background: var(--accent-wash);
-  border: 1px solid var(--line-strong);
-  border-left: 4px solid var(--accent);
-  border-radius: var(--r-control);
-}
-
-.apply-preview__title {
-  margin-bottom: var(--s-1);
-  color: var(--ink);
-  font-weight: 620;
-}
-
-.apply-preview__settings {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-2) var(--s-5);
-  margin-top: var(--s-3);
-}
-
-.apply-preview__settings .pair {
-  justify-content: flex-start;
-  gap: var(--s-2);
-}
-
-.apply-preview__settings dt {
-  font-size: var(--fs-14);
-}
-
-.apply-preview__settings dd {
-  white-space: nowrap;
-}
-
-.apply-preview__action {
-  display: grid;
-  justify-items: end;
-  gap: var(--s-2);
-  text-align: right;
-}
-
-.apply-preview__action .field__hint {
-  margin: 0;
-  font-size: var(--fs-12);
-}
-
-.apply-preview__status {
-  min-height: 1em;
-  margin: 0;
-}
-
-.run-detail .apply-preview {
-  margin-top: 0;
-}
-
 /* ---------- Settings ---------- */
 
 .settings-grid {
@@ -819,25 +754,6 @@ body {
 
   .btn--small {
     min-height: 2.5rem;
-  }
-
-  .apply-preview {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .apply-preview__action {
-    justify-items: start;
-    text-align: left;
-  }
-
-  .apply-preview__settings {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--s-2);
-  }
-
-  .apply-preview__settings dd {
-    white-space: normal;
   }
 }
 

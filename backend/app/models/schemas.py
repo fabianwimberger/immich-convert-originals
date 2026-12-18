@@ -1,6 +1,5 @@
 """Pydantic schemas for API requests and responses."""
 
-import json
 import shlex
 from datetime import datetime
 from typing import Annotated, Literal
@@ -279,19 +278,6 @@ class RunCreate(BaseModel):
     video_ffmpeg_args: CustomArgs = None
 
 
-class RunSettingsSummary(BaseModel):
-    """Non-secret settings a run used, for showing what applying a dry run
-    will do. The connection URL/key and custom args stay out of the response."""
-
-    asset_types: str | None = None
-    image_target_format: str | None = None
-    video_target_codec: str | None = None
-    output_mode: str | None = None
-    concurrency: int | None = None
-    enable_retry: bool | None = None
-    allow_larger: bool | None = None
-
-
 class RunResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -309,26 +295,10 @@ class RunResponse(BaseModel):
     input_bytes: int
     output_bytes: int
     error_message: str | None
-    settings: RunSettingsSummary | None = None
 
     @classmethod
     def from_run(cls, run: RunRow) -> "RunResponse":
-        data = cls.model_validate(run)
-        try:
-            cfg = json.loads(run.config_snapshot or "{}")
-        except (TypeError, ValueError):
-            cfg = {}
-        if isinstance(cfg, dict) and cfg:
-            data.settings = RunSettingsSummary(
-                asset_types=cfg.get("asset_types"),
-                image_target_format=cfg.get("image_target_format"),
-                video_target_codec=cfg.get("video_target_codec"),
-                output_mode=cfg.get("output_mode"),
-                concurrency=cfg.get("concurrency"),
-                enable_retry=cfg.get("enable_retry"),
-                allow_larger=cfg.get("allow_larger"),
-            )
-        return data
+        return cls.model_validate(run)
 
 
 class RunListResponse(BaseModel):
