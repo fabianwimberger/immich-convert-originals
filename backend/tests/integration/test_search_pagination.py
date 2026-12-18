@@ -164,13 +164,18 @@ class TestSearchPagination:
             admin_client.search_all_assets(**day, with_deleted=True)
         )
 
-    def test_filename_filter_is_substring(self, admin_client, seeded_library):
-        found = admin_client.search_all_assets(
-            asset_type="IMAGE", with_archived=True, original_filename="SAMPLE"
+    def test_filename_filter_is_substring(self, admin_client, tmp_path):
+        target_id = _upload_unique(
+            admin_client,
+            tmp_path,
+            "middle-substring-check.png",
+            "2002-03-04T05:06:07.000Z",
         )
-        names = {a.original_file_name for a in found}
-        assert names
-        assert all("sample" in n.lower() for n in names)
+        # "le-sub" is in the middle of the filename, not at the start.
+        found = admin_client.search_all_assets(
+            original_filename="le-sub", **_day("2002-03-04")
+        )
+        assert _ids(found) == [target_id]
 
     def test_album_assets_across_pages(self, admin_client, seeded_library, monkeypatch):
         album_id = seeded_library["albums"]["vacation"]

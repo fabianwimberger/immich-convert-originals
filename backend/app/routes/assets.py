@@ -63,11 +63,15 @@ def _store_thumbnail(asset_id: str, content: bytes, content_type: str) -> None:
 
 
 # The Browse UI pages by number, Immich by cursor. Remember where each page
-# starts so Next/Previous cost one search call. A cursor is a position in the
-# sort order (taken date + asset id), so it stays valid while the library
-# changes. Keyed per query; the oldest queries are dropped first.
+# starts so Next/Previous cost one search call. On Immich v4 a cursor is a
+# keyset position (taken date + asset id); on v3.2-v3.3 it is an encoded
+# offset. A cached cursor can shift a page boundary when the library changes
+# between requests, so fetching page 1 drops cached pages after page 2.
+# Keyed per query; the oldest queries and each query's oldest pages are
+# dropped first.
 _CURSOR_CACHE_QUERIES = 64
-_page_cursors: OrderedDict[tuple, dict[int, str]] = OrderedDict()
+_CURSOR_CACHE_PAGES = 64
+_page_cursors: OrderedDict[tuple, OrderedDict[int, str]] = OrderedDict()
 _page_cursors_lock = Lock()
 
 
@@ -81,17 +85,37 @@ def _start_point(query_key: tuple, page: int) -> tuple[int, str | None]:
             known = [p for p in cursors if p <= page]
             if known:
                 start = max(known)
+                cursors.move_to_end(start)
                 return start, cursors[start]
     return 1, None
 
 
 def _remember_cursor(query_key: tuple, page: int, cursor: str) -> None:
     with _page_cursors_lock:
-        cursors = _page_cursors.setdefault(query_key, {})
+        cursors = _page_cursors.get(query_key)
+        if cursors is None:
+            cursors = OrderedDict()
+            _page_cursors[query_key] = cursors
+        else:
+            _page_cursors.move_to_end(query_key)
         cursors[page] = cursor
-        _page_cursors.move_to_end(query_key)
+        cursors.move_to_end(page)
+        while len(cursors) > _CURSOR_CACHE_PAGES:
+            cursors.popitem(last=False)
         while len(_page_cursors) > _CURSOR_CACHE_QUERIES:
             _page_cursors.popitem(last=False)
+
+
+def _forget_cursors_after(query_key: tuple, page: int) -> None:
+    """Drop cached page starts after ``page`` so a fresh chain rebuilds them."""
+    with _page_cursors_lock:
+        cursors = _page_cursors.get(query_key)
+        if not cursors:
+            return
+        for p in [p for p in cursors if p > page]:
+            del cursors[p]
+        if not cursors:
+            _page_cursors.pop(query_key, None)
 
 
 def _search_page(
@@ -106,6 +130,9 @@ def _search_page(
     current, cursor = _start_point(query_key, page)
     while True:
         result = client.search_assets(size=size, cursor=cursor, **filters)
+        if current == 1:
+            # A fresh chain may have moved; later cached starts are stale.
+            _forget_cursors_after(query_key, 2 if result.next_cursor else 1)
         if result.next_cursor:
             _remember_cursor(query_key, current + 1, result.next_cursor)
         if current == page:

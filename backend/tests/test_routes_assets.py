@@ -251,6 +251,45 @@ class TestListAssets:
         assert assets_route._start_point(("q", 2), 5) == (2, "c2")
         assert assets_route._start_point(("q", 0), 5) == (1, None)
 
+    def test_cursor_cache_caps_pages_per_query(self, monkeypatch):
+        monkeypatch.setattr(assets_route, "_CURSOR_CACHE_PAGES", 2)
+        for page in (2, 3, 4):
+            assets_route._remember_cursor(("q",), page, f"c{page}")
+        cursors = assets_route._page_cursors[("q",)]
+        assert dict(cursors) == {3: "c3", 4: "c4"}
+        assert assets_route._start_point(("q",), 4) == (4, "c4")
+        assert assets_route._start_point(("q",), 2) == (1, None)
+
+    @responses.activate
+    async def test_refreshing_page_one_drops_stale_later_cursors(self, client):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], "c2-old"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3", "a4"], "c3"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a5", "a6"], "c4"))
+        params = {"asset_type": "IMAGE", "size": 2}
+        for page in (1, 2, 3):
+            resp = await client.get("/api/assets", params={**params, "page": page})
+            assert resp.status_code == 200
+
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], "c2-new"))
+        resp = await client.get("/api/assets", params={**params, "page": 1})
+        assert resp.status_code == 200
+        cursors = list(assets_route._page_cursors.values())
+        assert len(cursors) == 1
+        assert dict(cursors[0]) == {2: "c2-new"}
+
+        # A direct page 3 request now rebuilds from the fresh page 2 cursor.
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3", "a4"], "c3-new"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a5"], None))
+        resp = await client.get("/api/assets", params={**params, "page": 3})
+        assert [i["id"] for i in resp.json()["items"]] == ["a5"]
+        assert _sent_cursors()[-2:] == ["c2-new", "c3-new"]
+
+    def test_forget_cursors_after_removes_empty_query(self):
+        assets_route._remember_cursor(("q",), 2, "c2")
+        assets_route._forget_cursors_after(("q",), 1)
+        assert ("q",) not in assets_route._page_cursors
+
     @responses.activate
     async def test_upstream_error_returns_502(self, client, monkeypatch):
         monkeypatch.setattr("app.services.immich_client.time.sleep", lambda s: None)
