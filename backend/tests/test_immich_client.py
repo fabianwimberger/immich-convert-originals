@@ -108,6 +108,7 @@ class TestAssetFromDict:
         assert asset.original_mime_type == "image/jpeg"
         assert asset.visibility is None
         assert asset.live_photo_video_id is None
+        assert asset.is_trashed is False
 
     def test_live_photo_fields(self):
         data = {
@@ -119,10 +120,12 @@ class TestAssetFromDict:
             "fileModifiedAt": "2023-01-01T00:00:00Z",
             "visibility": "timeline",
             "livePhotoVideoId": "video-1",
+            "isTrashed": True,
         }
         asset = Asset.from_dict(data)
         assert asset.visibility == "timeline"
         assert asset.live_photo_video_id == "video-1"
+        assert asset.is_trashed is True
 
     def test_missing_optional_mime_type(self):
         data = {
@@ -435,6 +438,12 @@ class TestSearchAssets:
             json={"assets": {"items": [_asset_dict("a1")], "nextPage": "2"}},
         )
         with pytest.raises(RuntimeError, match=r"Immich v3\.2\.0 or newer"):
+            client.search_assets(size=10, asset_type="IMAGE")
+
+    @responses.activate
+    def test_null_assets_is_reported_as_missing_cursor(self, client):
+        responses.add(responses.POST, SEARCH_URL, json={"assets": None})
+        with pytest.raises(RuntimeError, match="did not return a search cursor"):
             client.search_assets(size=10, asset_type="IMAGE")
 
 

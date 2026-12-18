@@ -482,6 +482,49 @@ class TestApplyPreview:
         resp = await client.post(f"/api/runs/{run_id}/apply-preview")
         assert resp.status_code == 400
 
+    async def test_rejects_second_apply(self, client):
+        await _configure_connection(client)
+        created = await client.post(
+            "/api/runs", json={"asset_types": "IMAGE", "dry_run": True}
+        )
+        run_id = created.json()["id"]
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="a1",
+                    filename="a.jpg",
+                    status="dry_run_preview",
+                )
+            )
+            run = await db.get(Run, run_id)
+            run.status = "completed"
+            await db.commit()
+
+        first = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert first.status_code == 200
+        second = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert second.status_code == 409
+        assert "already been applied" in second.json()["detail"]
+
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import select
+
+            runs = (
+                (await db.execute(select(Run).where(Run.dry_run.is_(False))))
+                .scalars()
+                .all()
+            )
+            assert len(runs) == 1
+
+    async def test_rejects_invalid_image_target_format(self, client):
+        await _configure_connection(client)
+        resp = await client.post(
+            "/api/runs",
+            json={"asset_types": "IMAGE", "image_target_format": "<script>"},
+        )
+        assert resp.status_code == 422
+
     async def test_rejects_unfinished_dry_run(self, client):
         await _configure_connection(client)
         created = await client.post(

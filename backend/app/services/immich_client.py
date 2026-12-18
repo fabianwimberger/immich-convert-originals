@@ -31,6 +31,7 @@ class Asset:
     library_id: str | None = None
     visibility: str | None = None
     live_photo_video_id: str | None = None
+    is_trashed: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Asset":
@@ -46,6 +47,7 @@ class Asset:
             library_id=data.get("libraryId"),
             visibility=data.get("visibility"),
             live_photo_video_id=data.get("livePhotoVideoId"),
+            is_trashed=bool(data.get("isTrashed", False)),
         )
 
 
@@ -306,7 +308,7 @@ class ImmichClient:
         if response.status_code != 200:
             raise RuntimeError(f"{error_prefix}: HTTP {response.status_code}")
 
-        result = response.json().get("assets", {})
+        result = response.json().get("assets") or {}
         if "nextCursor" not in result:
             # Immich before v3.2 ignores the structured filter and returns
             # an unfiltered first page without a cursor. Acting on that

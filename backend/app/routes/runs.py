@@ -8,10 +8,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models.asset_outcome import NON_FAILURE_STATUSES, AssetOutcome
+from app.models.preview_application import PreviewApplication
 from app.models.run import Run
 from app.models.schemas import (
     AssetOutcomeListResponse,
@@ -253,6 +255,10 @@ async def apply_preview(run_id: int, db: AsyncSession = Depends(get_db)):
         raise HTTPException(
             status_code=400, detail="Finish the dry run before applying it"
         )
+    if await db.get(PreviewApplication, run_id) is not None:
+        raise HTTPException(
+            status_code=409, detail="This dry run has already been applied"
+        )
 
     outcomes_result = await db.execute(
         select(AssetOutcome.asset_id)
@@ -266,13 +272,30 @@ async def apply_preview(run_id: int, db: AsyncSession = Depends(get_db)):
             status_code=400, detail="This dry run proposed no conversions"
         )
 
-    cfg = json.loads(source_run.config_snapshot)
+    try:
+        cfg = json.loads(source_run.config_snapshot)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=500, detail="Dry run configuration is unreadable"
+        ) from exc
+    if not isinstance(cfg, dict):
+        raise HTTPException(
+            status_code=500, detail="Dry run configuration is unreadable"
+        )
     cfg["dry_run"] = False
     cfg["asset_ids"] = preview_ids
 
     run = Run(status="queued", config_snapshot=json.dumps(cfg), dry_run=False)
     db.add(run)
-    await db.commit()
+    await db.flush()
+    db.add(PreviewApplication(source_run_id=run_id, target_run_id=run.id))
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409, detail="This dry run has already been applied"
+        ) from exc
     await db.refresh(run)
 
     await run_queue.add_run(run.id)
