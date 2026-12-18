@@ -266,6 +266,25 @@ class TestConnectionCheck:
         assert data["error"] == "Search failed: HTTP 404"
 
     @responses.activate
+    async def test_old_immich_reports_missing_search_cursor(self, client):
+        responses.add(
+            responses.POST,
+            "https://immich.example.com/api/search/metadata",
+            json={"assets": {"items": [], "nextPage": "2"}},
+        )
+        resp = await client.post(
+            "/api/settings/test-connection",
+            json={
+                "immich_api_base": "https://immich.example.com/api/",
+                "immich_api_key": "key",
+            },
+        )
+        data = resp.json()
+        assert data["ok"] is False
+        assert "did not return a search cursor" in data["error"]
+        assert "v3.2.0 or newer" in data["error"]
+
+    @responses.activate
     async def test_uses_saved_credentials_when_override_omitted(self, client):
         await client.put(
             "/api/settings",

@@ -330,7 +330,8 @@ class ImmichClient:
         on a cursor that does not advance, and on a page that brings no
         asset that was not already seen: a future API change that ignores
         the cursor and keeps returning the first page must end the loop
-        instead of appending the same assets forever.
+        instead of appending the same assets forever. Each safety-net stop
+        logs a warning.
         """
         assets: list[Asset] = []
         seen: set[str] = set()
@@ -350,7 +351,22 @@ class ImmichClient:
                 break
             assets.extend(new_items)
             seen.update(a.id for a in new_items)
-            if page.next_cursor is None or page.next_cursor == cursor or not page.items:
+            if page.next_cursor is None:
+                break
+            if not page.items:
+                logger.warning(
+                    "Search returned an empty page with a next cursor; "
+                    "stopping after %d assets. The Immich search API may "
+                    "have changed.",
+                    len(assets),
+                )
+                break
+            if page.next_cursor == cursor:
+                logger.warning(
+                    "Search returned the same cursor twice; stopping after "
+                    "%d assets. The Immich search API may have changed.",
+                    len(assets),
+                )
                 break
             cursor = page.next_cursor
         return assets

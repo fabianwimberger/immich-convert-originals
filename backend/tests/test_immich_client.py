@@ -517,23 +517,27 @@ class TestSearchAllAssets:
         assert len(responses.calls) == 3
 
     @responses.activate
-    def test_stops_on_empty_page_even_with_cursor(self, client):
+    def test_stops_on_empty_page_even_with_cursor(self, client, caplog):
         responses.add(responses.POST, SEARCH_URL, json=_search_response(["a1"], "c1"))
         responses.add(responses.POST, SEARCH_URL, json=_search_response([], "c2"))
         responses.add(responses.POST, SEARCH_URL, json=_search_response(["a2"], None))
-        result = client.search_all_assets(asset_type="IMAGE")
+        with caplog.at_level(logging.WARNING):
+            result = client.search_all_assets(asset_type="IMAGE")
         assert [a.id for a in result] == ["a1"]
         assert len(responses.calls) == 2
+        assert "empty page with a next cursor" in caplog.text
 
     @responses.activate
-    def test_stops_when_cursor_does_not_advance(self, client, monkeypatch):
+    def test_stops_when_cursor_does_not_advance(self, client, monkeypatch, caplog):
         monkeypatch.setattr("app.services.immich_client.SEARCH_PAGE_SIZE", 1)
         responses.add(responses.POST, SEARCH_URL, json=_search_response(["a1"], "same"))
         responses.add(responses.POST, SEARCH_URL, json=_search_response(["a2"], "same"))
         responses.add(responses.POST, SEARCH_URL, json=_search_response(["a3"], "same"))
-        result = client.search_all_assets(asset_type="IMAGE")
+        with caplog.at_level(logging.WARNING):
+            result = client.search_all_assets(asset_type="IMAGE")
         assert [a.id for a in result] == ["a1", "a2"]
         assert len(responses.calls) == 2
+        assert "same cursor twice" in caplog.text
 
     @responses.activate
     def test_error_on_later_page_raises(self, client, monkeypatch):
