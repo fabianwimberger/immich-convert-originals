@@ -52,27 +52,31 @@ def vulnerabilities(scan: dict) -> dict[tuple[str, str, str], Vulnerability]:
     found = {}
     for result in scan.get("Results") or []:
         kind = result.get("Class", "")
-        sources = {
-            entry["ID"]: source_package(entry, kind)
-            for entry in result.get("Packages") or []
-            if entry.get("ID")
-        }
+        sources: dict[str, list[tuple[str, str]]] = {}
+        for entry in result.get("Packages") or []:
+            package_id = entry.get("ID")
+            if not package_id:
+                continue
+            source = source_package(entry, kind)
+            bucket = sources.setdefault(package_id, [])
+            if source not in bucket:
+                bucket.append(source)
         for entry in result.get("Vulnerabilities") or []:
-            package, installed = sources.get(
-                entry.get("PkgID") or "",
-                (entry["PkgName"], entry.get("InstalledVersion", "")),
-            )
+            package_sources = sources.get(entry.get("PkgID") or "") or [
+                (entry["PkgName"], entry.get("InstalledVersion", ""))
+            ]
             identifier = entry["VulnerabilityID"]
-            found[(kind, package, identifier)] = Vulnerability(
-                kind=kind,
-                package=package,
-                identifier=identifier,
-                severity=entry.get("Severity", "UNKNOWN"),
-                installed=installed,
-                fixed_in=entry.get("FixedVersion", ""),
-                url=entry.get("PrimaryURL")
-                or f"https://avd.aquasec.com/nvd/{identifier.lower()}",
-            )
+            for package, installed in package_sources:
+                found[(kind, package, identifier)] = Vulnerability(
+                    kind=kind,
+                    package=package,
+                    identifier=identifier,
+                    severity=entry.get("Severity", "UNKNOWN"),
+                    installed=installed,
+                    fixed_in=entry.get("FixedVersion", ""),
+                    url=entry.get("PrimaryURL")
+                    or f"https://avd.aquasec.com/nvd/{identifier.lower()}",
+                )
     return found
 
 
@@ -313,7 +317,7 @@ def pull_request_body(
         f"- After merging, tag `v{version}` on main as usual. The tag build publishes the image and the source notices.",
         "",
         f"Scanned with {scanner} on linux/amd64, high and critical vulnerabilities that have a fix only. "
-        "The workflow updates this PR each week until it is merged or closed.",
+        "The workflow updates this open PR each week and opens a new one if it was closed while a fix is still available.",
         "",
     ]
     return "\n".join(lines)

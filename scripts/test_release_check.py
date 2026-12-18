@@ -209,6 +209,7 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertIn("| Package | Rebuild | Fixed in |", remaining)
         self.assertIn("| busybox | 1.38-r1 | 1.38-r2 |", remaining)
         self.assertIn("- c19f648 deps: bump (#263)", remaining)
+        self.assertIn("updates this open PR each week", remaining)
 
     def test_does_nothing_when_the_rebuild_fixes_nothing(self):
         outputs = self.run_check(rebuilt="released.json")
@@ -258,6 +259,33 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertEqual(
             [v.package for v in rebuilt.values()], ["urllib3 (base image)"]
         )
+
+    def test_same_version_in_venv_and_base_image_keeps_both_copies(self):
+        venv = "opt/venv/lib/python3.15/site-packages/urllib3.dist-info"
+        scan_data = {
+            "Results": [
+                {
+                    "Class": "lang-pkgs",
+                    "Packages": [
+                        python_package("urllib3", "2.7.0", venv),
+                        python_package("urllib3", "2.7.0", None),
+                    ],
+                    "Vulnerabilities": [
+                        vulnerability(
+                            "CVE-2026-0005", "urllib3", "2.7.0", "2.8.0", "HIGH"
+                        )
+                    ],
+                }
+            ]
+        }
+
+        found = release_check.vulnerabilities(scan_data)
+
+        self.assertEqual(
+            sorted(v.package for v in found.values()),
+            ["urllib3", "urllib3 (base image)"],
+        )
+        self.assertEqual({v.installed for v in found.values()}, {"2.7.0"})
 
     def test_rejects_a_tag_that_is_not_semver(self):
         with self.assertRaises(ValueError):
