@@ -86,3 +86,24 @@ test("hint follows the output mode", () => {
   assert.match(applyPreviewHint({ output_mode: "local" }), /local output folder/);
   assert.match(applyPreviewHint({ output_mode: "upload" }), /replaced only after/);
 });
+
+test("escapes untrusted settings and option values before building HTML", () => {
+  const html = applyPreviewHtml(
+    dryRun({
+      settings: {
+        ...dryRun().settings,
+        image_target_format: '<img src=x onerror="alert(1)">',
+        video_target_codec: "<svg/onload=alert(1)>",
+      },
+    }),
+    { buttonId: 'x"><script>alert(1)</script>', statusId: "<b>status</b>" }
+  );
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.doesNotMatch(html, /<svg/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(html, /id="x">/);
+  assert.match(html, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
+  assert.match(html, /&lt;svg\/onload=alert\(1\)&gt;/i);
+  assert.match(html, /id="x&quot;&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;"/);
+  assert.match(html, /id="&lt;b&gt;status&lt;\/b&gt;"/);
+});

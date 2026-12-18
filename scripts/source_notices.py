@@ -89,7 +89,9 @@ def svt_notices(version: str) -> list[str]:
             f"{SVT_AV1}/v{upstream_version}/{filename}", timeout=20
         ) as response:
             notice = response.read().decode("utf-8").strip()
-        lines.extend(["", f"### {filename}", "", "```text", notice, "```"])
+        longest = max((len(run) for run in re.findall(r"`+", notice)), default=0)
+        fence = "`" * max(3, longest + 1)
+        lines.extend(["", f"### {filename}", "", f"{fence}text", notice, fence])
     return lines
 
 
@@ -149,6 +151,8 @@ def main() -> None:
     repository, separator, digest = args.image.rpartition("@")
     if not separator or not DIGEST.fullmatch(digest):
         parser.error("image must end with @sha256:<64 lowercase hex digits>")
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag):
+        parser.error("tag must look like vMAJOR.MINOR.PATCH")
     manifests = image_manifests(args.image)
     databases = {
         arch: installed_database(repository, digest, arch)

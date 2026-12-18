@@ -10,6 +10,7 @@ It prints key=value lines for $GITHUB_OUTPUT.
 import argparse
 import json
 import re
+import tomllib
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,44 @@ def load_scan(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def validate_scan(scan: dict, label: str) -> None:
+    """Require packages from every ecosystem this project ships in, so an
+    empty or partial Trivy report cannot look like a fix for everything."""
+    seen = set()
+    for result in scan.get("Results") or []:
+        kind = result.get("Class", "")
+        if kind in PACKAGE_KINDS and result.get("Packages"):
+            seen.add(kind)
+    missing = [kind for kind in PACKAGE_KINDS if kind not in seen]
+    if missing:
+        raise ValueError(
+            f"{label} scan is missing packages for: {', '.join(missing)}"
+        )
+
+
+def _md_text(value: object) -> str:
+    """Keep scanner/git data inside its Markdown table cell or list line."""
+    text = str(value).replace("\\", "\\\\")
+    for old, new in (
+        ("|", "\\|"),
+        ("\r", " "),
+        ("\n", " "),
+        ("<", "&lt;"),
+        (">", "&gt;"),
+        ("[", "\\["),
+        ("]", "\\]"),
+    ):
+        text = text.replace(old, new)
+    return text
+
+
+def _safe_url(value: str | None, identifier: str) -> str:
+    fallback = f"https://avd.aquasec.com/nvd/{identifier.lower()}"
+    if value and re.fullmatch(r"https?://[^\s)\]<>\"']+", value):
+        return value
+    return fallback
+
+
 def source_package(entry: dict, kind: str) -> tuple[str, str]:
     # Alpine splits one source package into many binary ones (ffmpeg,
     # ffmpeg-libavcodec, ...) that share version and vulnerabilities, so
@@ -43,7 +82,9 @@ def source_package(entry: dict, kind: str) -> tuple[str, str]:
     # twice, in the app's venv and in the base image (pip vendors its own
     # copies), so those outside the venv are kept apart.
     name = entry.get("SrcName") or entry["Name"]
-    if kind == "lang-pkgs" and not (entry.get("FilePath") or "").startswith(VENV):
+    if kind == "lang-pkgs" and not (entry.get("FilePath") or "").lstrip("/").startswith(
+        VENV
+    ):
         name = f"{name} (base image)"
     return name, entry.get("SrcVersion") or entry.get("Version", "")
 
@@ -74,8 +115,7 @@ def vulnerabilities(scan: dict) -> dict[tuple[str, str, str], Vulnerability]:
                     severity=entry.get("Severity", "UNKNOWN"),
                     installed=installed,
                     fixed_in=entry.get("FixedVersion", ""),
-                    url=entry.get("PrimaryURL")
-                    or f"https://avd.aquasec.com/nvd/{identifier.lower()}",
+                    url=_safe_url(entry.get("PrimaryURL"), identifier),
                 )
     return found
 
@@ -129,14 +169,14 @@ def next_patch(tag: str) -> tuple[str, str]:
 
 
 def project_version() -> str:
-    match = re.search(
-        r'^version = "([^"]+)"$',
-        (ROOT / "pyproject.toml").read_text(encoding="utf-8"),
-        re.M,
-    )
-    if not match:
-        raise ValueError("pyproject.toml has no project version")
-    return match.group(1)
+    try:
+        data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        value = data["project"]["version"]
+    except (tomllib.TOMLDecodeError, KeyError, TypeError) as exc:
+        raise ValueError("pyproject.toml has no project version") from exc
+    if not isinstance(value, str) or any(ord(ch) < 32 for ch in value):
+        raise ValueError("pyproject.toml has an invalid project version")
+    return value
 
 
 def replace_once(path: Path, pattern: str, replacement: str) -> None:
@@ -204,17 +244,20 @@ def changelog_entry(
     for key in sorted(by_package, key=lambda k: (kind_order(k[0]), k[1])):
         found = sorted(by_package[key], key=sort_key)
         identifiers = ", ".join(
-            f"{v.identifier} ({v.severity.lower()})" for v in found[:3]
+            _md_text(f"{v.identifier} ({v.severity.lower()})") for v in found[:3]
         )
         if len(found) > 3:
             identifiers += f" and {len(found) - 3} more"
         before = ", ".join(sorted({v.installed for v in found}))
         after = rebuilt_packages.get(key, "removed")
-        lines.append(f"- {key[1]} {before} → {after}: {identifiers}.")
+        lines.append(
+            f"- {_md_text(key[1])} {_md_text(before)} → {_md_text(after)}: "
+            f"{identifiers}."
+        )
 
     if dependency_changes:
         listed = ", ".join(
-            f"{name} {before} → {after}"
+            f"{_md_text(name)} {_md_text(before)} → {_md_text(after)}"
             for _, name, before, after in dependency_changes
         )
         lines += ["", "### Dependencies", "", f"- {listed}."]
@@ -257,10 +300,15 @@ def vulnerability_table(
             "| --- | --- | --- | --- | --- | --- |",
         ]
     for v in sorted(found, key=sort_key):
-        columns = [f"[{v.identifier}]({v.url})", v.severity, v.package, v.installed]
+        columns = [
+            f"[{_md_text(v.identifier)}]({v.url})",
+            _md_text(v.severity),
+            _md_text(v.package),
+            _md_text(v.installed),
+        ]
         if rebuilt is not None:
-            columns.append(rebuilt.get((v.kind, v.package), "removed"))
-        columns.append(v.fixed_in)
+            columns.append(_md_text(rebuilt.get((v.kind, v.package), "removed")))
+        columns.append(_md_text(v.fixed_in))
         lines.append(f"| {' | '.join(columns)} |")
     return lines
 
@@ -303,12 +351,15 @@ def pull_request_body(
             "",
             f"| Package | v{released} | Rebuild |",
             "| --- | --- | --- |",
-            *(f"| {name} | {before} | {after} |" for _, name, before, after in rows),
+            *(
+                f"| {_md_text(name)} | {_md_text(before)} | {_md_text(after)} |"
+                for _, name, before, after in rows
+            ),
             "",
             "</details>",
         ]
     lines += ["", f"## Commits on main since v{released}", ""]
-    lines += [f"- {commit}" for commit in commits] or ["- None"]
+    lines += [f"- {_md_text(commit)}" for commit in commits] or ["- None"]
     lines += [
         "",
         "## Before merging",
@@ -316,7 +367,7 @@ def pull_request_body(
         "- Check the CHANGELOG entry, especially when main carries other changes since the last release.",
         f"- After merging, tag `v{version}` on main as usual. The tag build publishes the image and the source notices.",
         "",
-        f"Scanned with {scanner} on linux/amd64, high and critical vulnerabilities that have a fix only. "
+        f"Scanned with {_md_text(scanner)} on linux/amd64, high and critical vulnerabilities that have a fix only. "
         "The workflow updates this open PR each week and opens a new one if it was closed while a fix is still available.",
         "",
     ]
@@ -346,6 +397,8 @@ def main() -> None:
         load_scan(args.released_scan),
         load_scan(args.rebuilt_scan),
     )
+    validate_scan(released_scan, "released")
+    validate_scan(rebuilt_scan, "rebuilt")
     released_vulnerabilities = vulnerabilities(released_scan)
     rebuilt_vulnerabilities = vulnerabilities(rebuilt_scan)
     fixed = [

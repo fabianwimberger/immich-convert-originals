@@ -34,6 +34,7 @@ CustomArgs = Annotated[str | None, AfterValidator(_validate_custom_args)]
 
 
 VideoTargetCodec = Literal["av1", "hevc"]
+ImageTargetFormat = Literal["jxl", "heic", "avif"]
 
 
 def _check_x265_preset(value: str) -> str:
@@ -156,7 +157,7 @@ class SettingsUpdate(BaseModel):
     include_archived: bool | None = None
     include_deleted: bool | None = None
     convert_image_formats: str | None = None
-    image_target_format: str | None = None
+    image_target_format: ImageTargetFormat | None = None
     image_distance: float | None = Field(default=None, ge=0, le=25)
     image_distance_retry: float | None = Field(default=None, ge=0, le=25)
     image_jxl_effort: int | None = Field(default=None, ge=1, le=10)
@@ -247,7 +248,7 @@ class RunCreate(BaseModel):
     dry_run: bool = True
 
     convert_image_formats: str | None = None
-    image_target_format: str | None = None
+    image_target_format: ImageTargetFormat | None = None
     image_distance: float | None = Field(default=None, ge=0, le=25)
     image_distance_retry: float | None = Field(default=None, ge=0, le=25)
     image_jxl_effort: int | None = Field(default=None, ge=1, le=10)

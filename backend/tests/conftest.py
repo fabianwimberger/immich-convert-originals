@@ -24,6 +24,7 @@ from sqlalchemy import delete  # noqa: E402
 import app.main  # noqa: E402
 from app.database import AsyncSessionLocal, init_db  # noqa: E402
 from app.models.asset_outcome import AssetOutcome  # noqa: E402
+from app.models.preview_application import PreviewApplication  # noqa: E402
 from app.models.run import Run  # noqa: E402
 from app.models.settings import Settings  # noqa: E402
 from app.services import run_service  # noqa: E402
@@ -44,6 +45,7 @@ async def client():
     async with AsyncSessionLocal() as db:
         await db.execute(delete(Settings))
         await db.execute(delete(AssetOutcome))
+        await db.execute(delete(PreviewApplication))
         await db.execute(delete(Run))
         await db.commit()
     await seed_settings()

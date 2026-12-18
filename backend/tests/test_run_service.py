@@ -92,6 +92,7 @@ def _make_asset(
     library_id: str | None = None,
     visibility: str | None = None,
     live_photo_video_id: str | None = None,
+    is_trashed: bool = False,
 ) -> Asset:
     return Asset(
         id=asset_id,
@@ -105,6 +106,7 @@ def _make_asset(
         library_id=library_id,
         visibility=visibility,
         live_photo_video_id=live_photo_video_id,
+        is_trashed=is_trashed,
     )
 
 
@@ -1413,6 +1415,24 @@ class TestResolveAssets:
         cfg = {**BASE_CFG, "asset_ids": ["a1", "a2", "missing"]}
         result = await run_service._resolve_assets(client, cfg)
         assert {a.id for a in result} == {"a1", "a2"}
+
+    async def test_explicit_asset_ids_skip_locked_and_trashed(self):
+        a1 = _make_asset("a1")
+        locked = _make_asset("a2", visibility="locked")
+        trashed = _make_asset("a3", is_trashed=True)
+        client = FakeClient(by_id={"a1": a1, "a2": locked, "a3": trashed})
+
+        result = await run_service._resolve_assets(
+            client,
+            {**BASE_CFG, "asset_ids": ["a1", "a2", "a3"], "include_deleted": False},
+        )
+        assert [a.id for a in result] == ["a1"]
+
+        included = await run_service._resolve_assets(
+            client,
+            {**BASE_CFG, "asset_ids": ["a1", "a2", "a3"], "include_deleted": True},
+        )
+        assert [a.id for a in included] == ["a1", "a3"]
 
     async def test_live_photo_videos_are_left_out(self):
         still = _make_asset("a1", live_photo_video_id="v1")

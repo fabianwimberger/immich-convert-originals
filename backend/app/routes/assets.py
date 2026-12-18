@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -12,6 +13,8 @@ from app.services.immich_client import Asset, ImmichClient
 
 from collections import OrderedDict
 from threading import Lock
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -71,6 +74,8 @@ def _store_thumbnail(asset_id: str, content: bytes, content_type: str) -> None:
 # dropped first.
 _CURSOR_CACHE_QUERIES = 64
 _CURSOR_CACHE_PAGES = 64
+_MAX_BROWSE_PAGE = 1000
+_MAX_BROWSE_HOPS = 200
 _page_cursors: OrderedDict[tuple, OrderedDict[int, str]] = OrderedDict()
 _page_cursors_lock = Lock()
 
@@ -128,7 +133,16 @@ def _search_page(
     """Return the assets on ``page`` and whether a next page exists, walking
     forward from the nearest known page when needed."""
     current, cursor = _start_point(query_key, page)
+    hops = 0
     while True:
+        if hops > _MAX_BROWSE_HOPS:
+            logger.warning(
+                "Browse paging stopped walking to page %d after %d hops; "
+                "the Immich search API may have changed.",
+                page,
+                hops,
+            )
+            return [], False
         result = client.search_assets(size=size, cursor=cursor, **filters)
         if current == 1:
             # A fresh chain may have moved; later cached starts are stale.
@@ -140,14 +154,31 @@ def _search_page(
         if result.next_cursor is None:
             # The library has fewer pages than requested.
             return [], False
+        if not result.items:
+            logger.warning(
+                "Browse paging stopped on an empty page with a next cursor "
+                "while walking to page %d; the Immich search API may have "
+                "changed.",
+                page,
+            )
+            return [], False
+        if result.next_cursor == cursor:
+            logger.warning(
+                "Browse paging stopped on a cursor that did not advance "
+                "while walking to page %d; the Immich search API may have "
+                "changed.",
+                page,
+            )
+            return [], False
         cursor = result.next_cursor
         current += 1
+        hops += 1
 
 
 @router.get("", response_model=AssetListResponse)
 async def list_assets(
     asset_type: str = Query("IMAGE", pattern="^(IMAGE|VIDEO)$"),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=_MAX_BROWSE_PAGE),
     size: int = Query(50, ge=1, le=1000),
     include_archived: bool = False,
     include_deleted: bool = False,

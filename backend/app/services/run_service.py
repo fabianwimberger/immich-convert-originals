@@ -616,7 +616,14 @@ async def _resolve_assets(client: ImmichClient, cfg: dict[str, Any]) -> list[Ass
                 for asset_id in cfg["asset_ids"]
             ]
         )
-        return [a for a in fetched if a is not None and not _is_live_photo_video(a)]
+        return [
+            a
+            for a in fetched
+            if a is not None
+            and not _is_live_photo_video(a)
+            and a.visibility != "locked"
+            and (cfg.get("include_deleted") or not a.is_trashed)
+        ]
 
     assets = []
     if cfg.get("album_id"):

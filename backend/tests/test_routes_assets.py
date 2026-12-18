@@ -1,6 +1,7 @@
 """Tests for the asset browsing API routes."""
 
 import json
+import logging
 
 import pytest
 import responses
@@ -289,6 +290,66 @@ class TestListAssets:
         assets_route._remember_cursor(("q",), 2, "c2")
         assets_route._forget_cursors_after(("q",), 1)
         assert ("q",) not in assets_route._page_cursors
+
+    async def test_page_above_limit_rejected(self, client):
+        await _configure_connection(client)
+        resp = await client.get(
+            "/api/assets",
+            params={"page": assets_route._MAX_BROWSE_PAGE + 1},
+        )
+        assert resp.status_code == 422
+
+    @responses.activate
+    async def test_walk_stops_on_repeating_cursor(self, client, caplog):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1"], "c1"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a2"], "c1"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3"], None))
+        with caplog.at_level(logging.WARNING):
+            resp = await client.get(
+                "/api/assets",
+                params={"asset_type": "IMAGE", "size": 1, "page": 3},
+            )
+        assert resp.status_code == 200
+        assert resp.json()["items"] == []
+        assert resp.json()["has_more"] is False
+        assert len(responses.calls) == 2
+        assert "cursor that did not advance" in caplog.text
+
+    @responses.activate
+    async def test_walk_stops_on_empty_page_with_cursor(self, client, caplog):
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1"], "c1"))
+        responses.add(responses.POST, SEARCH_URL, json=_page([], "c2"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3"], None))
+        with caplog.at_level(logging.WARNING):
+            resp = await client.get(
+                "/api/assets",
+                params={"asset_type": "IMAGE", "size": 1, "page": 3},
+            )
+        assert resp.status_code == 200
+        assert resp.json()["items"] == []
+        assert resp.json()["has_more"] is False
+        assert len(responses.calls) == 2
+        assert "empty page with a next cursor" in caplog.text
+
+    @responses.activate
+    async def test_walk_stops_after_hop_limit(self, client, monkeypatch, caplog):
+        monkeypatch.setattr(assets_route, "_MAX_BROWSE_HOPS", 1)
+        await _configure_connection(client)
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1"], "c1"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a2"], "c2"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a3"], None))
+        with caplog.at_level(logging.WARNING):
+            resp = await client.get(
+                "/api/assets",
+                params={"asset_type": "IMAGE", "size": 1, "page": 3},
+            )
+        assert resp.status_code == 200
+        assert resp.json()["items"] == []
+        assert resp.json()["has_more"] is False
+        assert len(responses.calls) == 2
+        assert "after 2 hops" in caplog.text
 
     @responses.activate
     async def test_upstream_error_returns_502(self, client, monkeypatch):
