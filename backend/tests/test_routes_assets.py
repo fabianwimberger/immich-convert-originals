@@ -166,10 +166,11 @@ class TestListAssets:
         responses.add(responses.POST, SEARCH_URL, json=_page(["a3", "a4"], "c3"))
         responses.add(responses.POST, SEARCH_URL, json=_page(["a5"], None))
         responses.add(responses.POST, SEARCH_URL, json=_page(["a3", "a4"], "c3"))
+        responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], "c2"))
         params = {"asset_type": "IMAGE", "size": 2}
 
         pages = []
-        for page in (1, 2, 3, 2):
+        for page in (1, 2, 3, 2, 1):
             resp = await client.get("/api/assets", params={**params, "page": page})
             pages.append(resp.json())
 
@@ -178,11 +179,13 @@ class TestListAssets:
             ["a3", "a4"],
             ["a5"],
             ["a3", "a4"],
+            ["a1", "a2"],
         ]
-        assert [p["has_more"] for p in pages] == [True, True, False, True]
-        assert [p["page"] for p in pages] == [1, 2, 3, 2]
-        # One search per page view; going back reuses page 2's cursor.
-        assert _sent_cursors() == [None, "c2", "c3", "c2"]
+        assert [p["has_more"] for p in pages] == [True, True, False, True, True]
+        assert [p["page"] for p in pages] == [1, 2, 3, 2, 1]
+        # One search per page view; going back reuses page 2's cursor, and
+        # back on page 1 the search starts without one.
+        assert _sent_cursors() == [None, "c2", "c3", "c2", None]
 
     @responses.activate
     async def test_jumping_ahead_walks_from_nearest_known_page(self, client):
