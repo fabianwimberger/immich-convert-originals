@@ -7,9 +7,9 @@ name = "immich-convert-originals"
 version = "2.11.1"
 requires-python = ">=3.13"
 dependencies = [
-    "fastapi==0.165.1",
-    "uvicorn[standard]==0.55.0",
-    "sqlalchemy[asyncio]==2.1.9",
+    "fastapi==0.167.0",
+    "uvicorn[standard]==0.56.0",
+    "sqlalchemy[asyncio]==2.1.10",
     "aiosqlite==0.22.1",
     "websockets==17.4",
     "requests==2.34.2",
@@ -22,7 +22,7 @@ dev = [
     "pytest-cov==7.1.0",
     "httpx==0.29.0",
     "responses==0.26.3",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "mypy==2.4.1",
     "types-requests==2.33.0.20261030",
 ]
