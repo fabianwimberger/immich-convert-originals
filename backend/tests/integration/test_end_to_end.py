@@ -191,16 +191,27 @@ class TestEndToEnd:
         assert not detail.get("isTrashed")
 
 
-def _orientation_and_size(path: Path) -> tuple[str, str]:
+def _orientations_and_size(path: Path) -> tuple[dict[str, int], str]:
+    """Every Orientation exiftool finds, keyed by group, and the pixel size.
+
+    IFD0 is the EXIF flag. JXL is the orientation field in a JPEG XL
+    codestream header: every JXL has one, and exiftool reports it since 13.68.
+    """
     orientation = subprocess.run(
-        ["exiftool", "-s3", "-n", "-Orientation", str(path)],
+        ["exiftool", "-j", "-a", "-G1", "-n", "-Orientation", str(path)],
         capture_output=True, text=True, check=True,
     )  # fmt: skip
     size = subprocess.run(
         ["magick", "identify", "-format", "%wx%h", str(path)],
         capture_output=True, text=True, check=True,
     )  # fmt: skip
-    return orientation.stdout.strip(), size.stdout.strip()
+    (tags,) = json.loads(orientation.stdout)
+    orientations = {
+        name.removesuffix(":Orientation"): value
+        for name, value in tags.items()
+        if name.endswith(":Orientation")
+    }
+    return orientations, size.stdout.strip()
 
 
 @pytest.mark.parametrize("target", ["jxl", "avif"])
@@ -227,10 +238,15 @@ def test_rotated_heic_loses_its_orientation_flag(tmp_path, target):
         ["exiftool", "-m", "-overwrite_original", "-n", "-Orientation=6", str(source)],
         check=True, capture_output=True,
     )  # fmt: skip
-    assert _orientation_and_size(source) == ("6", "300x400")
+    assert _orientations_and_size(source) == ({"IFD0": 6}, "300x400")
 
     out = tmp_path / f"out.{target}"
     result = transcode(str(source), str(out), target, 1.0 if target == "jxl" else 80)
 
     assert result.success, result.error
-    assert _orientation_and_size(out) == ("", "300x400")
+    orientations, size = _orientations_and_size(out)
+    assert size == "300x400"
+    # The EXIF flag is gone. A JXL codestream still states its own
+    # orientation, and for these upright pixels that has to be 1 (normal).
+    assert orientations.pop("JXL", 1) == 1
+    assert orientations == {}
