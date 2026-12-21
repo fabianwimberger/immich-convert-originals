@@ -81,7 +81,7 @@ The MIT-licensed application invokes `ffmpeg`, `magick`, `cjxl`, and `exiftool` 
 
 ## Source Code Availability
 
-The [2.12.0 source and notices](https://github.com/fabianwimberger/immich-convert-originals/releases/download/v2.12.0/immich-convert-originals-v2.12.0-source-notices.md) list the installed GPL and LGPL packages and their exact Alpine packaging commits for both image architectures. Each linked `APKBUILD` identifies the upstream source archives and their checksums. The Alpine packaging directory includes the patches and build files.
+The [2.12.1 source and notices](https://github.com/fabianwimberger/immich-convert-originals/releases/download/v2.12.1/immich-convert-originals-v2.12.1-source-notices.md) list the installed GPL and LGPL packages and their exact Alpine packaging commits for both image architectures. Each linked `APKBUILD` identifies the upstream source archives and their checksums. The Alpine packaging directory includes the patches and build files.
 
 For new releases, the tagged image build attaches the matching notice to the [GitHub release](https://github.com/fabianwimberger/immich-convert-originals/releases) and then verifies that the notice is attached to a published release; the workflow fails until that verification passes. If the build creates a draft because no published release exists for the tag yet, add the release notes, publish the draft, and re-run the failed job.
 

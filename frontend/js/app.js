@@ -58,10 +58,10 @@ function updateStatusbar() {
   const mode = s ? (s.output_mode === "local" ? "Local files" : "Upload to Immich") : "—";
 
   document.getElementById("statusbar").innerHTML = `
-    <span><b>Immich</b> ${host}</span>
-    <span>${isConfigured() ? '<span class="status status--ok">Configured</span>' : '<span class="status status--warn">Not configured</span>'}</span>
-    <span>Output <b>${mode}</b></span>
-    <span class="grow">Recent savings <b class="num">${fmtBytes(totalSaved())}</b></span>
+    <span class="statusbar__host"><b>Immich</b> <span class="statusbar__value">${host}</span></span>
+    <span class="statusbar__status">${isConfigured() ? '<span class="status status--ok">Configured</span>' : '<span class="status status--warn">Not configured</span>'}</span>
+    <span class="statusbar__output">Output <b>${mode}</b></span>
+    <span class="statusbar__savings grow">Recent savings <b class="num">${fmtBytes(totalSaved())}</b></span>
     <span class="statusbar__credit">Made with passion by <a href="https://fabianwimberger.at/" target="_blank" rel="noopener">Fabian Wimberger</a></span>
   `;
 

@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.12.1] - 2026-12-21
+
+The web UI keeps the header and status bar compact on phones, and FastAPI and uvicorn are updated.
+
+### Fixes
+
+- On phones, the view header stays on one line and the status bar drops its cell borders and the connection status and savings already shown elsewhere. The tab bar in an installed app clears the gesture bar and side insets. Desktop is unchanged.
+
+### Dependencies
+
+- FastAPI 0.167.0 → 0.168.3, uvicorn 0.56.0 → 0.58.0.
+- ruff 0.17.7 → 0.17.8, mypy 2.4.1 → 2.5.0.
+
+### Documentation & Links
+
+- [README](https://github.com/fabianwimberger/immich-convert-originals#readme)
+- [Full changelog](https://github.com/fabianwimberger/immich-convert-originals/compare/v2.12.0...v2.12.1)
+
 ## [v2.12.0] - 2026-12-18
 
 Completed dry runs can be applied as real runs, and Immich search uses cursor pagination instead of the deprecated `page` field.
