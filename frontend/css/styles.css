@@ -16,6 +16,7 @@ body {
   grid-template-columns: 13.5rem minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100vh;
+  padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
   background: var(--ground);
 }
 
@@ -324,6 +325,12 @@ body {
 .statusbar__credit {
   border-right: 0;
   border-left: 1px solid var(--line);
+}
+
+.statusbar__value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .statusbar__credit a {
@@ -717,7 +724,8 @@ body {
     min-height: 100vh;
     min-height: 100dvh;
     height: auto;
-    padding-bottom: 3.625rem;
+    /* Room for the fixed tab bar, which grows by the gesture-bar inset in a standalone app. */
+    padding-bottom: calc(3.625rem + env(safe-area-inset-bottom, 0px));
   }
 
   .rail {
@@ -727,6 +735,7 @@ body {
     justify-content: space-around;
     gap: 0;
     padding: var(--s-1);
+    padding-bottom: calc(var(--s-1) + env(safe-area-inset-bottom, 0px));
     border-right: 0;
     border-top: 1px solid var(--line);
     z-index: 5;
@@ -753,8 +762,23 @@ body {
     flex: 1;
   }
 
+  /* One line on every tab: the note gives way before the title or the status. */
   .work__head {
+    flex-wrap: nowrap;
+    gap: var(--s-3);
     padding: var(--s-2) var(--s-3);
+  }
+
+  .work__head h1,
+  #head-status {
+    flex: none;
+  }
+
+  #head-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .work__body {
@@ -800,12 +824,34 @@ body {
     padding: var(--s-3);
   }
 
+  /* The header already shows the connection status and the live strip the
+     savings, so the phone status bar keeps the host and output on one line
+     and the credit under them, without the desktop cell borders. */
   .statusbar {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--s-1) var(--s-4);
+    padding: var(--s-2) var(--s-3);
+    border-left: 4px solid var(--accent);
   }
 
-  .statusbar > * {
-    padding: var(--s-2) var(--s-3);
+  .statusbar > *,
+  .statusbar > :first-child {
+    padding: 0;
+    border: 0;
+  }
+
+  .statusbar__host {
+    min-width: 0;
+  }
+
+  .statusbar__status,
+  .statusbar__savings {
+    display: none;
+  }
+
+  .statusbar__credit {
+    grid-column: 1 / -1;
   }
 
   .data-table .col-wide {
