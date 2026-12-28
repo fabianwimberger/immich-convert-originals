@@ -7,7 +7,7 @@ name = "immich-convert-originals"
 version = "2.12.1"
 requires-python = ">=3.13"
 dependencies = [
-    "fastapi==0.168.3",
+    "fastapi==0.168.5",
     "uvicorn[standard]==0.58.0",
     "sqlalchemy[asyncio]==2.1.10",
     "aiosqlite==0.22.1",
