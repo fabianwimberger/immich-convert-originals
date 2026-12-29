@@ -3,7 +3,7 @@
  * the form stays readable. Numeric bounds mirror backend/app/models/schemas.py. */
 const SETTINGS_FIELDS = {
   immich_api_base: {
-    description: "Immich API URL; include the /api suffix.",
+    description: "Immich API URL with the /api suffix; do not include a username or password in the URL (use the API key field instead).",
     default: "none",
     example: "e.g. https://photos.example.com/api",
   },
@@ -123,7 +123,7 @@ const SETTINGS_FIELDS = {
     example: "e.g. -svtav1-params film-grain=8",
   },
   convert_live_photo_videos: {
-    description: "Re-encodes live photo videos with the target codec and quality above; lossy, original kept only if the result is not smaller. Off leaves them untouched.",
+    description: "Re-encodes live photo videos with the target codec and quality settings; lossy, original kept only if the result is not smaller. Off leaves them untouched.",
     default: "on",
   },
   enable_retry: {
@@ -148,7 +148,7 @@ const SETTINGS_FIELDS = {
     default: "Upload to Immich",
   },
   local_output_dir: {
-    description: "Local target directory with year/month subfolders; mount it as a volume to reach it.",
+    description: "Local output directory path inside the container with year/month subfolders; mount it as a volume to reach the files.",
     default: "/app/output",
     example: "e.g. /app/output",
   },

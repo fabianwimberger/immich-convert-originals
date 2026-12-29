@@ -300,7 +300,7 @@ class SettingsPanel {
                   <option value="hevc" ${s.video_target_codec === "hevc" ? "selected" : ""}>HEVC (H.265)</option>
                 </select>
                 ${fieldHint("video_target_codec")}
-                <p id="video-codec-warning" class="field__notice" hidden>AV1 to HEVC usually produces larger files; consider unchecking AV1.</p>
+                <p id="video-codec-warning" class="field__notice" hidden>AV1 to HEVC usually produces larger files. Uncheck AV1 under <button type="button" class="field__link" data-goto-settings-tab="convert">What to convert</button>.</p>
                 ${fieldError("video_target_codec")}
               </div>
 
@@ -323,6 +323,12 @@ class SettingsPanel {
                 ${fieldError("video_audio_bitrate")}
               </div>
 
+              <div class="field settings-span" data-field="convert_live_photo_videos">
+                <label class="check"><input id="set-convert-live-photo-videos" type="checkbox" data-setting="convert_live_photo_videos" ${s.convert_live_photo_videos ? "checked" : ""} aria-describedby="hint-convert_live_photo_videos error-convert_live_photo_videos" /> Convert live photo videos ${fieldDefault("convert_live_photo_videos")}</label>
+                ${fieldHint("convert_live_photo_videos")}
+                ${fieldError("convert_live_photo_videos")}
+              </div>
+
               <details class="settings-advanced">
                 <summary>Advanced video settings</summary>
                 <div class="form">
@@ -343,12 +349,6 @@ class SettingsPanel {
                       ${fieldError("video_preset_hevc")}
                     </div>
                     ${numberSettingField({ name: "video_crf_hevc_retry", label: numericRangeLabel("video_crf_hevc_retry", "CRF on retry"), id: "set-video-crf-hevc-retry", value: s.video_crf_hevc_retry })}
-                  </div>
-
-                  <div class="field settings-span" data-field="convert_live_photo_videos">
-                    <label class="check"><input id="set-convert-live-photo-videos" type="checkbox" data-setting="convert_live_photo_videos" ${s.convert_live_photo_videos ? "checked" : ""} aria-describedby="hint-convert_live_photo_videos error-convert_live_photo_videos" /> Convert live photo videos ${fieldDefault("convert_live_photo_videos")}</label>
-                    ${fieldHint("convert_live_photo_videos")}
-                    ${fieldError("convert_live_photo_videos")}
                   </div>
 
                   <div class="field settings-span" data-field="video_ffmpeg_args">
@@ -448,6 +448,9 @@ class SettingsPanel {
     this.root.querySelectorAll("[data-settings-tab]").forEach((btn) => {
       btn.addEventListener("click", () => this.selectTab(btn.dataset.settingsTab));
     });
+    this.root.querySelectorAll("[data-goto-settings-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => this.openSettingsTab(btn.dataset.gotoSettingsTab));
+    });
     const tabsSeg = this.root.querySelector(".settings-tabs .seg");
     if (tabsSeg) {
       tabsSeg.addEventListener("scroll", () => this.updateTabScrollHints());
@@ -486,6 +489,18 @@ class SettingsPanel {
       activeButton.scrollIntoView({ block: "nearest", inline: "center" });
     }
     this.updateTabScrollHints();
+  }
+
+  openSettingsTab(name) {
+    this.selectTab(name);
+    const target = this.root.querySelector("#set-vcodec-av1");
+    if (target && typeof target.focus === "function") {
+      target.focus({ preventScroll: true });
+    }
+    const group = this.root.querySelector("#set-convert-video-codecs");
+    if (group && typeof group.scrollIntoView === "function") {
+      group.scrollIntoView({ block: "center" });
+    }
   }
 
   updateTabScrollHints() {
@@ -545,6 +560,7 @@ class SettingsPanel {
   }
 
   onFormChange(e) {
+    if (this.saving) return;
     const target = e.target;
     if (target.matches('input[type="range"][data-range-for]')) {
       const name = target.dataset.rangeFor;
@@ -659,9 +675,11 @@ class SettingsPanel {
     });
     state.textContent = stateText;
     state.hidden = !stateText;
+    if (this.saving) btn.disabled = true;
   }
 
   onClearApiKey() {
+    if (this.saving) return;
     const input = this.root.querySelector("#set-api-key");
     if (this.clearApiKey) {
       this.clearApiKey = false;
@@ -678,6 +696,7 @@ class SettingsPanel {
   }
 
   setGroupAll(group, checked) {
+    if (this.saving) return;
     const groupEl = this.root.querySelector(
       group === "image-formats" ? "#set-convert-formats" : "#set-convert-video-codecs"
     );
@@ -689,6 +708,65 @@ class SettingsPanel {
     this.updateDirtyControls(result);
     this.applyValidationErrors(result.errors);
     this.setStatusForDirty(result);
+  }
+
+  setFormBusy(busy) {
+    const form = this.root.querySelector("#settings-form");
+    if (!form) return;
+    form.setAttribute("aria-busy", busy ? "true" : "false");
+    const controls = form.querySelectorAll("input, select, textarea, button");
+    if (busy) {
+      this._savingDisabled = new Map();
+      for (const control of controls) {
+        this._savingDisabled.set(control, !!control.disabled);
+        control.disabled = true;
+      }
+    } else {
+      const previous = this._savingDisabled || new Map();
+      for (const control of controls) {
+        if (previous.has(control)) control.disabled = previous.get(control);
+      }
+      this._savingDisabled = null;
+    }
+  }
+
+  rememberActiveElement() {
+    const doc =
+      this.root.ownerDocument ||
+      (typeof document !== "undefined" ? document : null);
+    const active = doc && doc.activeElement;
+    if (!active || active === doc.body || active === doc.documentElement) return null;
+    if (
+      typeof this.root.contains === "function" &&
+      !this.root.contains(active)
+    ) {
+      return null;
+    }
+    return active;
+  }
+
+  restoreFocus(el) {
+    if (!el) return;
+    const doc =
+      this.root.ownerDocument ||
+      (typeof document !== "undefined" ? document : null);
+    const active = doc && doc.activeElement;
+    if (
+      active &&
+      active !== doc.body &&
+      active !== doc.documentElement &&
+      active !== el
+    ) {
+      return;
+    }
+    if (el.isConnected !== false && !el.disabled && typeof el.focus === "function") {
+      el.focus({ preventScroll: true });
+      return;
+    }
+    const tab = this.root.querySelector('[data-settings-tab][aria-pressed="true"]');
+    if (tab && typeof tab.focus === "function") {
+      tab.focus({ preventScroll: true });
+    }
   }
 
   updateDirtyControls(result) {
@@ -793,6 +871,7 @@ class SettingsPanel {
   }
 
   async testConnection() {
+    if (this.saving) return;
     const statusEl = this.root.querySelector("#connection-status");
     const btn = this.root.querySelector("#btn-test-connection");
     statusEl.textContent = "Testing…";
@@ -837,9 +916,12 @@ class SettingsPanel {
     }
 
     this.saving = true;
+    const focused = this.rememberActiveElement();
+    this.setFormBusy(true);
     this.updateDirtyControls(result);
     statusEl.textContent = "Saving…";
     statusEl.className = "status status--run";
+    let revealError = false;
     try {
       const updated = await api.put("/settings", result.payload);
       this.settings = updated;
@@ -860,14 +942,21 @@ class SettingsPanel {
         this.applyValidationErrors(mapped.errors);
         statusEl.textContent = "Fix the highlighted fields.";
         statusEl.className = "status status--fail";
-        this.revealFirstError();
+        revealError = true;
       } else {
         statusEl.textContent = err.message;
         statusEl.className = "status status--fail";
       }
     } finally {
       this.saving = false;
+      this.setFormBusy(false);
+      this.updateConditionalUI();
       this.updateDirtyControls(this.computeUpdate());
+      if (revealError) {
+        this.revealFirstError();
+      } else {
+        this.restoreFocus(focused);
+      }
     }
   }
 }

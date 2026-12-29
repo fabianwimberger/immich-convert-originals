@@ -313,19 +313,42 @@ test("slider fields show their real endpoints while numeric inputs keep full bou
   assert.match(hevcCrf, /<span>0<\/span><span>51<\/span>/);
 });
 
-test("AV1-to-HEVC warning sits beside the target codec on Videos", () => {
+test("AV1-to-HEVC warning sits beside the target codec and points to What to convert", () => {
   const targetStart = panelSource.indexOf('data-field="video_target_codec"');
   const targetEnd = panelSource.indexOf('data-codec-group="av1"');
   assert.ok(targetStart > -1 && targetEnd > targetStart);
   const targetField = panelSource.slice(targetStart, targetEnd);
   assert.match(targetField, /id="video-codec-warning"/);
   assert.match(targetField, /aria-describedby="hint-video_target_codec video-codec-warning error-video_target_codec"/);
+  assert.match(targetField, /Uncheck AV1 under <button type="button"[^>]*data-goto-settings-tab="convert">What to convert<\/button>/);
+  assert.doesNotMatch(targetField, /consider unchecking AV1/);
+  assert.match(panelSource, /data-goto-settings-tab/);
+  assert.match(panelSource, /openSettingsTab\(btn\.dataset\.gotoSettingsTab\)/);
 
   const convertStart = panelSource.indexOf('data-field="convert_video_codecs"');
   const convertEnd = panelSource.indexOf("</fieldset>", convertStart);
   assert.ok(convertStart > -1 && convertEnd > convertStart);
   const convertField = panelSource.slice(convertStart, convertEnd);
   assert.doesNotMatch(convertField, /video-codec-warning/);
+});
+
+test("live photo video conversion is visible in the main Videos section", () => {
+  const videosStart = panelSource.indexOf('id="settings-panel-videos"');
+  const videosEnd = panelSource.indexOf('id="settings-panel-output"');
+  assert.ok(videosStart > -1 && videosEnd > videosStart);
+  const videos = panelSource.slice(videosStart, videosEnd);
+  const advancedStart = videos.indexOf('<details class="settings-advanced">');
+  const advancedEnd = videos.indexOf("</details>", advancedStart);
+  const liveStart = videos.indexOf('data-field="convert_live_photo_videos"');
+  assert.ok(liveStart > -1 && advancedStart > liveStart);
+  assert.equal(videos.indexOf('data-field="convert_live_photo_videos"', liveStart + 1), -1);
+  assert.equal(advancedStart > -1 && advancedEnd > advancedStart, true);
+  const advanced = videos.slice(advancedStart, advancedEnd);
+  assert.doesNotMatch(advanced, /convert_live_photo_videos/);
+  const field = videos.slice(liveStart, advancedStart);
+  assert.match(field, /id="set-convert-live-photo-videos"/);
+  assert.match(field, /Convert live photo videos \$\{fieldDefault\("convert_live_photo_videos"\)\}/);
+  assert.match(field, /\$\{fieldHint\("convert_live_photo_videos"\)\}/);
 });
 
 test("all eight retry boolean combinations round-trip and transition exactly", () => {
@@ -565,6 +588,14 @@ test("field hints show examples and accurate external-library wording", () => {
     SETTINGS_FIELDS.upload_external_assets.description,
     /original file is deleted from the external folder/
   );
+  assert.match(
+    SETTINGS_FIELDS.local_output_dir.description,
+    /inside the container/
+  );
+  assert.match(SETTINGS_FIELDS.local_output_dir.description, /year\/month subfolders/);
+  assert.match(SETTINGS_FIELDS.local_output_dir.description, /mount it as a volume/);
+  assert.match(SETTINGS_FIELDS.immich_api_base.description, /\/api suffix/);
+  assert.match(SETTINGS_FIELDS.immich_api_base.description, /username or password/);
   // Hints should add information rather than repeat the checkbox label.
   assert.doesNotMatch(SETTINGS_FIELDS.include_archived.description, /^Also include archived assets/i);
   assert.doesNotMatch(SETTINGS_FIELDS.enable_retry.description, /^Retry once with stronger compression/i);

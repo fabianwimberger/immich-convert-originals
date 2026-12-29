@@ -759,28 +759,36 @@ body {
   top: 0;
   z-index: 4;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--s-3);
-  padding: 0;
+  min-height: 3rem;
+  padding: 0 var(--s-3);
   background: transparent;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--r-panel);
 }
 
 .settings-savebar.is-dirty {
-  padding: var(--s-3) var(--s-4);
   background: var(--surface);
-  border: 1px solid var(--line-strong);
+  border-color: var(--line-strong);
   box-shadow: 0 2px 8px rgb(18 21 19 / 0.08);
+}
+
+.settings-savebar .btn {
+  flex: 0 0 auto;
+  min-height: 2.25rem;
+  padding-inline: var(--s-3);
+  font-size: var(--fs-14);
 }
 
 .settings-savebar:not(.is-dirty) .btn {
   display: none;
 }
 
-.settings-savebar:not(.is-dirty) {
-  padding-inline: var(--s-1);
+.settings-savebar #settings-status {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .settings .panel {
@@ -855,6 +863,25 @@ body {
 
 .field__example {
   color: var(--ink-faint);
+}
+
+.field__link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.field__link:hover {
+  color: var(--ink);
 }
 
 .settings .field__hint,
@@ -1120,16 +1147,13 @@ body {
     flex: 0 0 auto;
   }
 
-  .settings-savebar.is-dirty {
-    padding: var(--s-2) var(--s-3);
+  .settings-savebar {
+    gap: var(--s-2);
+    padding-inline: var(--s-2);
   }
 
   .settings-savebar .btn {
-    flex: 1 1 auto;
-  }
-
-  #settings-status {
-    flex-basis: 100%;
+    flex: 0 0 auto;
   }
 
   .side {
