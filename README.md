@@ -114,6 +114,7 @@ Everything behavioral — Immich connection, encoding defaults, filters, output 
 | `TEMP_DIR` | Scratch directory for in-flight downloads/transcodes | `/app/temp` |
 | `LOG_LEVEL` | Log verbosity | `INFO` |
 | `CORS_ORIGINS` | Comma-separated origins allowed to call the API | `http://localhost:8000,http://127.0.0.1:8000` |
+| `TRUSTED_HOSTS` | Optional comma-separated hostnames allowed in the `Host` header (DNS-rebinding guard); empty accepts any host | empty |
 
 ## Image formats
 
@@ -143,7 +144,7 @@ They apply to both the first pass and the retry pass, and to live photo videos w
 
 ## Security & Safety
 
-**USE AT YOUR OWN RISK.** In upload mode this tool deletes originals after conversion (recoverable via Immich trash for 30 days) — always back up first and test on a small selection before converting a whole library. The web UI has no built-in authentication — it's intended for a trusted home network or behind your own reverse-proxy auth; don't expose it directly to the internet.
+**USE AT YOUR OWN RISK.** In upload mode this tool deletes originals after conversion (recoverable via Immich trash for 30 days) — always back up first and test on a small selection before converting a whole library. The web UI has no built-in authentication — it's intended for a trusted home network or behind your own reverse-proxy auth; don't expose it directly to the internet. State-changing requests from another origin are rejected, and the UI sends a strict Content-Security-Policy with `X-Frame-Options: DENY` so it cannot be embedded in a frame; set `TRUSTED_HOSTS` when exposing it under a fixed hostname. Behind a TLS-terminating reverse proxy, forward `X-Forwarded-Proto` (and keep the original `Host`) so same-origin requests match.
 
 ## Troubleshooting
 

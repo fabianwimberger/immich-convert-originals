@@ -6,10 +6,18 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
 from app.config import settings
+from app.security import (
+    host_is_allowed,
+    is_state_changing_method,
+    origin_matches_request,
+    referer_matches_request,
+    request_origin_schemes,
+)
 
 logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL, logging.INFO),
@@ -24,11 +32,16 @@ async def lifespan(app: FastAPI):
     settings.ensure_directories()
 
     from app.database import init_db
-    from app.services.lifecycle import reconcile_interrupted_runs, seed_settings
+    from app.services.lifecycle import (
+        reconcile_interrupted_runs,
+        scrub_legacy_run_keys,
+        seed_settings,
+    )
     from app.services.run_queue import run_queue
 
     await init_db()
     await seed_settings()
+    await scrub_legacy_run_keys()
     await reconcile_interrupted_runs()
     await run_queue.start()
 
@@ -71,11 +84,47 @@ CONTENT_SECURITY_POLICY = (
 )
 
 
+def _is_docs_path(path: str) -> bool:
+    # Swagger UI and ReDoc load their scripts/styles from a CDN and inline
+    # their bootstrap config, so the strict app CSP would break them.
+    return (
+        path == "/openapi.json"
+        or path == "/docs"
+        or path.startswith("/docs/")
+        or path == "/redoc"
+        or path.startswith("/redoc/")
+    )
+
+
+def _is_cross_site_request(request: Request) -> bool:
+    host = request.headers.get("host", "")
+    schemes = request_origin_schemes(
+        request.url.scheme, request.headers.get("x-forwarded-proto")
+    )
+    origin = request.headers.get("origin")
+    if origin is not None:
+        return not origin_matches_request(origin, schemes, host)
+    referer = request.headers.get("referer")
+    if referer is not None:
+        return not referer_matches_request(referer, schemes, host)
+    # No Origin/Referer: curl and other scripts, which have no ambient cookies
+    # or auth to abuse in a CSRF attack.
+    return False
+
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    if not host_is_allowed(request.headers.get("host"), settings.TRUSTED_HOSTS):
+        return JSONResponse(status_code=403, content={"detail": "Host not allowed"})
+    if is_state_changing_method(request.method) and _is_cross_site_request(request):
+        return JSONResponse(
+            status_code=403, content={"detail": "Cross-origin request blocked"}
+        )
+
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+    if not _is_docs_path(request.url.path):
+        response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     return response

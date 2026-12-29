@@ -21,6 +21,14 @@ class Settings:
     CORS_ORIGINS: list[str] = os.environ.get(
         "CORS_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000"
     ).split(",")
+    # Optional DNS-rebinding guard: comma-separated hostnames accepted in the
+    # Host header. Empty means any Host is accepted (the default, so LAN IPs
+    # and reverse-proxy hostnames keep working unchanged).
+    TRUSTED_HOSTS: list[str] = [
+        host.strip()
+        for host in os.environ.get("TRUSTED_HOSTS", "").split(",")
+        if host.strip()
+    ]
 
     @property
     def DATABASE_URL(self) -> str:
