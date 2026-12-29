@@ -77,7 +77,7 @@ jobs:
           PY
           mapfile -t refs < "$refs_file"
           if [[ ${#refs[@]} -eq 0 ]]; then
-            echo "Dockerfile has no pinned base images" >&2
+            echo "Dockerfiles have no pinned base images" >&2
             exit 1
           fi
           : > "$pairs_file"
@@ -89,10 +89,10 @@ jobs:
             fi
             printf '%s=%s\n' "$ref" "$digest" >> "$pairs_file"
           done
-          # The production Dockerfile pins digests, so a literal rebuild would
+          # The pinned Dockerfiles keep digests, so a literal rebuild would
           # only see base updates when Dependabot bumps them. Build from the
           # digests currently behind the tags instead, and let the release PR
-          # commit the same pins.
+          # commit the same pins in every pinned Dockerfile.
           python3 - "$pairs_file" <<'PY'
           import sys
           from pathlib import Path
