@@ -11,21 +11,14 @@ const X265_PRESETS = [
   "placebo",
 ];
 
-function escSetting(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[ch]);
-}
-
 function fieldError(name) {
   return `<p class="field__error" id="error-${name}" data-error-for="${name}" hidden></p>`;
 }
 
-function rangeSettingField({ name, label, id, value, min, max, step }) {
+function rangeSettingField({ name, label, id, value }) {
+  const bounds = SETTINGS_NUMERIC_BOUNDS[name];
+  const slider = bounds.slider ?? bounds;
+  const maxAttr = bounds.max === null ? "" : ` max="${bounds.max}"`;
   return `
     <div class="field" data-field="${name}">
       <div class="field__labelrow">
@@ -33,23 +26,24 @@ function rangeSettingField({ name, label, id, value, min, max, step }) {
         ${fieldDefault(name)}
       </div>
       <div class="setting-range">
-        <input type="range" class="setting-range__slider" id="${id}-range" data-range-for="${name}" min="${min}" max="${max}" step="${step}" value="${escSetting(value)}" aria-label="${label} slider" aria-describedby="hint-${name} error-${name}" />
-        <input id="${id}" class="input" type="number" data-setting="${name}" min="${min}" max="${max}" step="${step}" value="${escSetting(value)}" aria-describedby="hint-${name} error-${name}" />
+        <input type="range" class="setting-range__slider" id="${id}-range" data-range-for="${name}" min="${slider.min}" max="${slider.max}" step="${slider.step}" value="${escapeHtml(value)}" aria-label="${label} slider" aria-describedby="hint-${name} error-${name}" />
+        <input id="${id}" class="input" type="number" data-setting="${name}" min="${bounds.min}"${maxAttr} step="${bounds.step}" value="${escapeHtml(value)}" aria-describedby="hint-${name} error-${name}" />
       </div>
       ${fieldHint(name)}
       ${fieldError(name)}
     </div>`;
 }
 
-function numberSettingField({ name, label, id, value, min, max = null, step = 1, placeholder = "" }) {
-  const maxAttr = max === null || max === undefined ? "" : ` max="${max}"`;
+function numberSettingField({ name, label, id, value, placeholder = "" }) {
+  const bounds = SETTINGS_NUMERIC_BOUNDS[name];
+  const maxAttr = bounds.max === null ? "" : ` max="${bounds.max}"`;
   return `
     <div class="field" data-field="${name}">
       <div class="field__labelrow">
         <label class="label" for="${id}">${label}</label>
         ${fieldDefault(name)}
       </div>
-      <input id="${id}" class="input" type="number" data-setting="${name}" min="${min}"${maxAttr} step="${step}" value="${escSetting(value)}"${placeholder ? ` placeholder="${escSetting(placeholder)}"` : ""} aria-describedby="hint-${name} error-${name}" />
+      <input id="${id}" class="input" type="number" data-setting="${name}" min="${bounds.min}"${maxAttr} step="${bounds.step}" value="${escapeHtml(value)}"${placeholder ? ` placeholder="${escapeHtml(placeholder)}"` : ""} aria-describedby="hint-${name} error-${name}" />
       ${fieldHint(name)}
       ${fieldError(name)}
     </div>`;
@@ -64,11 +58,18 @@ class SettingsPanel {
     this.clearApiKey = false;
     this.renderedVideoTarget = null;
     this.saving = false;
+    this.isDirty = false;
+    this._beforeUnload = (e) => {
+      if (!this.isDirty) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
   }
 
   async init() {
     await this.load();
     this.render();
+    window.addEventListener("beforeunload", this._beforeUnload);
   }
 
   async load() {
@@ -107,9 +108,10 @@ class SettingsPanel {
                   <label class="label" for="set-api-base">API base URL</label>
                   ${fieldDefault("immich_api_base")}
                 </div>
-                <input id="set-api-base" class="input" type="text" value="${escSetting(s.immich_api_base)}" placeholder="https://photos.example.com/api" data-setting="immich_api_base" autocomplete="url" aria-describedby="hint-immich_api_base" />
+                <input id="set-api-base" class="input" type="text" value="${escapeHtml(s.immich_api_base)}" data-setting="immich_api_base" autocomplete="url" aria-describedby="hint-immich_api_base set-api-base-notice error-immich_api_base" />
                 ${fieldHint("immich_api_base")}
-                <p id="set-api-base-notice" class="field__notice" hidden>This changes the Immich server URL. The stored API key is kept unless you replace or clear it; enter a new key if this server needs a different one.</p>
+                <p id="set-api-base-notice" class="field__notice" role="status" aria-live="polite" hidden></p>
+                ${fieldError("immich_api_base")}
               </div>
 
               <div class="field" data-field="immich_api_key">
@@ -117,24 +119,21 @@ class SettingsPanel {
                   <label class="label" for="set-api-key">API key</label>
                   <span class="field__default">Write-only</span>
                 </div>
-                <input id="set-api-key" class="input" type="password" placeholder="${s.immich_api_key_set ? "•••••••• (stored; enter to replace)" : "Not set"}" data-setting="immich_api_key" autocomplete="new-password" aria-describedby="set-api-key-state" />
+                <input id="set-api-key" class="input" type="password" placeholder="${s.immich_api_key_set ? "•••••••• (stored; enter to replace)" : "Not set"}" data-setting="immich_api_key" autocomplete="new-password" aria-describedby="set-api-key-state error-immich_api_key" />
                 <div class="cluster">
                   <button id="btn-clear-api-key" class="btn btn--quiet btn--small" type="button" ${s.immich_api_key_set ? "" : "disabled"}>Clear API key</button>
-                  <span id="set-api-key-state" class="field__hint">${s.immich_api_key_set ? "A key is stored; leave blank to keep it." : "No API key stored."}</span>
+                  <span id="set-api-key-state" class="field__hint" aria-live="polite"></span>
                 </div>
+                ${fieldError("immich_api_key")}
               </div>
 
-              <details class="settings-advanced">
-                <summary>Advanced connection settings</summary>
-                <div class="form">
-                  <div class="field" data-field="immich_allow_insecure_ssl">
-                    <label class="check"><input id="set-allow-insecure-ssl" type="checkbox" data-setting="immich_allow_insecure_ssl" ${s.immich_allow_insecure_ssl ? "checked" : ""} aria-describedby="hint-immich_allow_insecure_ssl" /> Allow insecure SSL certificates (self-signed) ${fieldDefault("immich_allow_insecure_ssl")}</label>
-                    ${fieldHint("immich_allow_insecure_ssl")}
-                  </div>
-                </div>
-              </details>
+              <div class="field" data-field="immich_allow_insecure_ssl">
+                <label class="check"><input id="set-allow-insecure-ssl" type="checkbox" data-setting="immich_allow_insecure_ssl" ${s.immich_allow_insecure_ssl ? "checked" : ""} aria-describedby="hint-immich_allow_insecure_ssl error-immich_allow_insecure_ssl" /> Allow insecure SSL certificates (self-signed) ${fieldDefault("immich_allow_insecure_ssl")}</label>
+                ${fieldHint("immich_allow_insecure_ssl")}
+                ${fieldError("immich_allow_insecure_ssl")}
+              </div>
 
-              <div class="actions">
+              <div class="field actions">
                 <button id="btn-test-connection" class="btn btn--quiet btn--small" type="button">Test connection</button>
                 <span id="connection-status" class="status" role="status" aria-live="polite" aria-atomic="true"></span>
               </div>
@@ -152,49 +151,59 @@ class SettingsPanel {
                   <label class="label" for="set-asset-types">Asset types</label>
                   ${fieldDefault("asset_types")}
                 </div>
-                <select id="set-asset-types" class="select" data-setting="asset_types" aria-describedby="hint-asset_types">
+                <select id="set-asset-types" class="select" data-setting="asset_types" aria-describedby="hint-asset_types error-asset_types">
                   <option value="IMAGE,VIDEO" ${s.asset_types === "IMAGE,VIDEO" ? "selected" : ""}>Images and videos</option>
                   <option value="IMAGE" ${s.asset_types === "IMAGE" ? "selected" : ""}>Images only</option>
                   <option value="VIDEO" ${s.asset_types === "VIDEO" ? "selected" : ""}>Videos only</option>
                 </select>
                 ${fieldHint("asset_types")}
+                ${fieldError("asset_types")}
               </div>
 
-              <div class="field" data-field="include_archived">
-                <label class="check"><input id="set-include-archived" type="checkbox" data-setting="include_archived" ${s.include_archived ? "checked" : ""} aria-describedby="hint-include_archived" /> Include archived assets ${fieldDefault("include_archived")}</label>
-                ${fieldHint("include_archived")}
+              <div class="settings-stack">
+                <div class="field" data-field="include_archived">
+                  <label class="check"><input id="set-include-archived" type="checkbox" data-setting="include_archived" ${s.include_archived ? "checked" : ""} aria-describedby="hint-include_archived error-include_archived" /> Include archived assets ${fieldDefault("include_archived")}</label>
+                  ${fieldHint("include_archived")}
+                  ${fieldError("include_archived")}
+                </div>
+                <div class="field" data-field="include_deleted">
+                  <label class="check"><input id="set-include-deleted" type="checkbox" data-setting="include_deleted" ${s.include_deleted ? "checked" : ""} aria-describedby="hint-include_deleted error-include_deleted" /> Include deleted assets ${fieldDefault("include_deleted")}</label>
+                  ${fieldHint("include_deleted")}
+                  ${fieldError("include_deleted")}
+                </div>
               </div>
 
-              <div class="field" data-field="include_deleted">
-                <label class="check"><input id="set-include-deleted" type="checkbox" data-setting="include_deleted" ${s.include_deleted ? "checked" : ""} aria-describedby="hint-include_deleted" /> Include deleted assets ${fieldDefault("include_deleted")}</label>
-                ${fieldHint("include_deleted")}
-              </div>
-
-              <fieldset class="fieldset" aria-describedby="hint-convert_image_formats">
+              <fieldset class="fieldset" data-field="convert_image_formats" aria-describedby="hint-convert_image_formats error-convert_image_formats">
                 <legend class="label">Image formats to convert</legend>
-                <div class="cluster fieldset__actions">
-                  <button class="btn btn--text btn--small" type="button" data-check-group="image-formats" data-check-all="true">Select all</button>
-                  <button class="btn btn--text btn--small" type="button" data-check-group="image-formats" data-check-all="false">None</button>
-                  ${fieldDefault("convert_image_formats")}
+                <div class="fieldset__body">
+                  <div class="cluster fieldset__actions">
+                    <button class="btn btn--text btn--small" type="button" data-check-group="image-formats" data-check-all="true">Select all</button>
+                    <button class="btn btn--text btn--small" type="button" data-check-group="image-formats" data-check-all="false">None</button>
+                    ${fieldDefault("convert_image_formats")}
+                  </div>
+                  <div class="checkbox-group" id="set-convert-formats">
+                    ${renderFormatCheckboxes("set-fmt", s.convert_image_formats)}
+                  </div>
+                  ${fieldHint("convert_image_formats")}
+                  ${fieldError("convert_image_formats")}
                 </div>
-                <div class="checkbox-group" id="set-convert-formats">
-                  ${renderFormatCheckboxes("set-fmt", s.convert_image_formats)}
-                </div>
-                ${fieldHint("convert_image_formats")}
               </fieldset>
 
-              <fieldset class="fieldset" aria-describedby="hint-convert_video_codecs video-codec-warning">
+              <fieldset class="fieldset" data-field="convert_video_codecs" aria-describedby="hint-convert_video_codecs video-codec-warning error-convert_video_codecs">
                 <legend class="label">Source video codecs to convert</legend>
-                <div class="cluster fieldset__actions">
-                  <button class="btn btn--text btn--small" type="button" data-check-group="video-codecs" data-check-all="true">Select all</button>
-                  <button class="btn btn--text btn--small" type="button" data-check-group="video-codecs" data-check-all="false">None</button>
-                  ${fieldDefault("convert_video_codecs")}
+                <div class="fieldset__body">
+                  <div class="cluster fieldset__actions">
+                    <button class="btn btn--text btn--small" type="button" data-check-group="video-codecs" data-check-all="true">Select all</button>
+                    <button class="btn btn--text btn--small" type="button" data-check-group="video-codecs" data-check-all="false">None</button>
+                    ${fieldDefault("convert_video_codecs")}
+                  </div>
+                  <div class="checkbox-group" id="set-convert-video-codecs">
+                    ${renderVideoCodecCheckboxes("set-vcodec", s.convert_video_codecs, s.video_target_codec)}
+                  </div>
+                  <p id="video-codec-warning" class="field__notice" hidden>AV1 to HEVC usually produces larger files; consider unchecking AV1.</p>
+                  ${fieldHint("convert_video_codecs")}
+                  ${fieldError("convert_video_codecs")}
                 </div>
-                <div class="checkbox-group" id="set-convert-video-codecs">
-                  ${renderVideoCodecCheckboxes("set-vcodec", s.convert_video_codecs, s.video_target_codec)}
-                </div>
-                <p id="video-codec-warning" class="field__notice" hidden>AV1 to HEVC usually produces larger files; consider unchecking AV1.</p>
-                ${fieldHint("convert_video_codecs")}
               </fieldset>
             </div>
           </section>
@@ -210,37 +219,38 @@ class SettingsPanel {
                   <label class="label" for="set-image-target-format">Target format</label>
                   ${fieldDefault("image_target_format")}
                 </div>
-                <select id="set-image-target-format" class="select" data-setting="image_target_format" aria-describedby="hint-image_target_format">
+                <select id="set-image-target-format" class="select" data-setting="image_target_format" aria-describedby="hint-image_target_format error-image_target_format">
                   <option value="jxl" ${s.image_target_format === "jxl" ? "selected" : ""}>JPEG XL (JXL)</option>
                   <option value="heic" ${s.image_target_format === "heic" ? "selected" : ""}>HEIC</option>
                   <option value="avif" ${s.image_target_format === "avif" ? "selected" : ""}>AVIF</option>
                 </select>
                 ${fieldHint("image_target_format")}
                 <div id="set-image-format-note">${formatNote(s.image_target_format)}</div>
+                ${fieldError("image_target_format")}
               </div>
 
-              <div class="format-fields form" data-format-group="jxl" ${s.image_target_format === "jxl" ? "" : "hidden"}>
-                ${rangeSettingField({ name: "image_distance", label: "Distance (0–25)", id: "set-image-distance", value: s.image_distance, min: 0, max: 25, step: 0.1 })}
+              <div class="format-fields" data-format-group="jxl" ${s.image_target_format === "jxl" ? "" : "hidden"}>
+                ${rangeSettingField({ name: "image_distance", label: numericRangeLabel("image_distance", "Distance"), id: "set-image-distance", value: s.image_distance })}
               </div>
-              <div class="format-fields form" data-format-group="heic" ${s.image_target_format === "heic" ? "" : "hidden"}>
-                ${rangeSettingField({ name: "image_quality_heic", label: "Quality (0–100)", id: "set-image-quality-heic", value: s.image_quality_heic, min: 0, max: 100, step: 1 })}
+              <div class="format-fields" data-format-group="heic" ${s.image_target_format === "heic" ? "" : "hidden"}>
+                ${rangeSettingField({ name: "image_quality_heic", label: numericRangeLabel("image_quality_heic", "Quality"), id: "set-image-quality-heic", value: s.image_quality_heic })}
               </div>
-              <div class="format-fields form" data-format-group="avif" ${s.image_target_format === "avif" ? "" : "hidden"}>
-                ${rangeSettingField({ name: "image_quality_avif", label: "Quality (0–100)", id: "set-image-quality-avif", value: s.image_quality_avif, min: 0, max: 100, step: 1 })}
+              <div class="format-fields" data-format-group="avif" ${s.image_target_format === "avif" ? "" : "hidden"}>
+                ${rangeSettingField({ name: "image_quality_avif", label: numericRangeLabel("image_quality_avif", "Quality"), id: "set-image-quality-avif", value: s.image_quality_avif })}
               </div>
 
               <details class="settings-advanced">
                 <summary>Advanced image settings</summary>
                 <div class="form">
-                  <div class="format-fields form" data-format-advanced="jxl" ${s.image_target_format === "jxl" ? "" : "hidden"}>
-                    ${numberSettingField({ name: "image_distance_retry", label: "Distance on retry", id: "set-image-distance-retry", value: s.image_distance_retry, min: 0, max: 25, step: 0.1 })}
-                    ${rangeSettingField({ name: "image_jxl_effort", label: "JXL encoder effort (1–10)", id: "set-image-jxl-effort", value: s.image_jxl_effort, min: 1, max: 10, step: 1 })}
+                  <div class="format-advanced-fields" data-format-advanced="jxl" ${s.image_target_format === "jxl" ? "" : "hidden"}>
+                    ${numberSettingField({ name: "image_distance_retry", label: "Distance on retry", id: "set-image-distance-retry", value: s.image_distance_retry })}
+                    ${rangeSettingField({ name: "image_jxl_effort", label: numericRangeLabel("image_jxl_effort", "JXL encoder effort"), id: "set-image-jxl-effort", value: s.image_jxl_effort })}
                   </div>
-                  <div class="format-fields form" data-format-advanced="heic" ${s.image_target_format === "heic" ? "" : "hidden"}>
-                    ${numberSettingField({ name: "image_quality_heic_retry", label: "Quality on retry", id: "set-image-quality-heic-retry", value: s.image_quality_heic_retry, min: 0, max: 100, step: 1 })}
+                  <div class="format-advanced-fields" data-format-advanced="heic" ${s.image_target_format === "heic" ? "" : "hidden"}>
+                    ${numberSettingField({ name: "image_quality_heic_retry", label: "Quality on retry", id: "set-image-quality-heic-retry", value: s.image_quality_heic_retry })}
                   </div>
-                  <div class="format-fields form" data-format-advanced="avif" ${s.image_target_format === "avif" ? "" : "hidden"}>
-                    ${numberSettingField({ name: "image_quality_avif_retry", label: "Quality on retry", id: "set-image-quality-avif-retry", value: s.image_quality_avif_retry, min: 0, max: 100, step: 1 })}
+                  <div class="format-advanced-fields" data-format-advanced="avif" ${s.image_target_format === "avif" ? "" : "hidden"}>
+                    ${numberSettingField({ name: "image_quality_avif_retry", label: "Quality on retry", id: "set-image-quality-avif-retry", value: s.image_quality_avif_retry })}
                   </div>
 
                   <div class="field" data-field="image_cjxl_args">
@@ -248,9 +258,8 @@ class SettingsPanel {
                       <label class="label" for="set-image-cjxl-args">Extra cjxl arguments</label>
                       ${fieldDefault("image_cjxl_args")}
                     </div>
-                    <input id="set-image-cjxl-args" class="input" type="text" placeholder="e.g. --faster_decoding=1" data-setting="image_cjxl_args" aria-describedby="hint-image_cjxl_args error-image_cjxl_args" />
+                    <input id="set-image-cjxl-args" class="input" type="text" data-setting="image_cjxl_args" aria-describedby="hint-image_cjxl_args error-image_cjxl_args" />
                     ${fieldHint("image_cjxl_args")}
-                    <p class="settings-advanced__note">Appended just before the input file on lossless JPEG-to-JXL repacks; a fallback to ImageMagick uses the ImageMagick arguments below. Passed as typed, so a bad flag fails the conversion.</p>
                     ${fieldError("image_cjxl_args")}
                   </div>
 
@@ -259,9 +268,8 @@ class SettingsPanel {
                       <label class="label" for="set-image-magick-args">Extra ImageMagick arguments</label>
                       ${fieldDefault("image_magick_args")}
                     </div>
-                    <input id="set-image-magick-args" class="input" type="text" placeholder="e.g. -strip" data-setting="image_magick_args" aria-describedby="hint-image_magick_args error-image_magick_args" />
+                    <input id="set-image-magick-args" class="input" type="text" data-setting="image_magick_args" aria-describedby="hint-image_magick_args error-image_magick_args" />
                     ${fieldHint("image_magick_args")}
-                    <p class="settings-advanced__note">Appended just before the output file for every conversion through ImageMagick, including the JXL fallback. Passed as typed, so a bad flag fails the conversion.</p>
                     ${fieldError("image_magick_args")}
                   </div>
                 </div>
@@ -280,66 +288,68 @@ class SettingsPanel {
                   <label class="label" for="set-video-target-codec">Target codec</label>
                   ${fieldDefault("video_target_codec")}
                 </div>
-                <select id="set-video-target-codec" class="select" data-setting="video_target_codec" aria-describedby="hint-video_target_codec">
+                <select id="set-video-target-codec" class="select" data-setting="video_target_codec" aria-describedby="hint-video_target_codec error-video_target_codec">
                   <option value="av1" ${s.video_target_codec === "av1" ? "selected" : ""}>AV1</option>
                   <option value="hevc" ${s.video_target_codec === "hevc" ? "selected" : ""}>HEVC (H.265)</option>
                 </select>
                 ${fieldHint("video_target_codec")}
+                ${fieldError("video_target_codec")}
               </div>
 
-              <div class="video-codec-fields form" data-codec-group="av1" ${s.video_target_codec === "av1" ? "" : "hidden"}>
-                ${rangeSettingField({ name: "video_crf", label: "CRF (0–63, lower is better)", id: "set-video-crf", value: s.video_crf, min: 0, max: 63, step: 1 })}
+              <div class="video-codec-fields" data-codec-group="av1" ${s.video_target_codec === "av1" ? "" : "hidden"}>
+                ${rangeSettingField({ name: "video_crf", label: numericRangeLabel("video_crf", "CRF", "lower is better"), id: "set-video-crf", value: s.video_crf })}
               </div>
-              <div class="video-codec-fields form" data-codec-group="hevc" ${s.video_target_codec === "hevc" ? "" : "hidden"}>
-                ${rangeSettingField({ name: "video_crf_hevc", label: "CRF (0–51, lower is better)", id: "set-video-crf-hevc", value: s.video_crf_hevc, min: 0, max: 51, step: 1 })}
+              <div class="video-codec-fields" data-codec-group="hevc" ${s.video_target_codec === "hevc" ? "" : "hidden"}>
+                ${rangeSettingField({ name: "video_crf_hevc", label: numericRangeLabel("video_crf_hevc", "CRF", "lower is better"), id: "set-video-crf-hevc", value: s.video_crf_hevc })}
               </div>
 
-              ${numberSettingField({ name: "video_max_dimension", label: "Max dimension in pixels", id: "set-video-max-dimension", value: s.video_max_dimension, min: 0, step: 1, placeholder: "0 disables" })}
+              ${numberSettingField({ name: "video_max_dimension", label: "Max dimension in pixels", id: "set-video-max-dimension", value: s.video_max_dimension, placeholder: "0 disables" })}
 
               <div class="field" data-field="video_audio_bitrate">
                 <div class="field__labelrow">
                   <label class="label" for="set-video-audio-bitrate">Audio bitrate</label>
                   ${fieldDefault("video_audio_bitrate")}
                 </div>
-                <input id="set-video-audio-bitrate" class="input" type="text" placeholder="e.g. 64k" value="${escSetting(s.video_audio_bitrate)}" data-setting="video_audio_bitrate" aria-describedby="hint-video_audio_bitrate" />
+                <input id="set-video-audio-bitrate" class="input" type="text" value="${escapeHtml(s.video_audio_bitrate)}" data-setting="video_audio_bitrate" aria-describedby="hint-video_audio_bitrate error-video_audio_bitrate" />
                 ${fieldHint("video_audio_bitrate")}
+                ${fieldError("video_audio_bitrate")}
               </div>
 
               <details class="settings-advanced">
                 <summary>Advanced video settings</summary>
                 <div class="form">
-                  <div class="video-codec-fields form" data-codec-advanced="av1" ${s.video_target_codec === "av1" ? "" : "hidden"}>
-                    ${numberSettingField({ name: "video_preset", label: "AV1 preset (0–13, lower is slower)", id: "set-video-preset", value: s.video_preset, min: 0, max: 13, step: 1 })}
-                    ${numberSettingField({ name: "video_crf_retry", label: "CRF on retry (0–63)", id: "set-video-crf-retry", value: s.video_crf_retry, min: 0, max: 63, step: 1 })}
+                  <div class="codec-advanced-fields" data-codec-advanced="av1" ${s.video_target_codec === "av1" ? "" : "hidden"}>
+                    ${numberSettingField({ name: "video_preset", label: numericRangeLabel("video_preset", "AV1 preset", "lower is slower"), id: "set-video-preset", value: s.video_preset })}
+                    ${numberSettingField({ name: "video_crf_retry", label: numericRangeLabel("video_crf_retry", "CRF on retry"), id: "set-video-crf-retry", value: s.video_crf_retry })}
                   </div>
-                  <div class="video-codec-fields form" data-codec-advanced="hevc" ${s.video_target_codec === "hevc" ? "" : "hidden"}>
+                  <div class="codec-advanced-fields" data-codec-advanced="hevc" ${s.video_target_codec === "hevc" ? "" : "hidden"}>
                     <div class="field" data-field="video_preset_hevc">
                       <div class="field__labelrow">
                         <label class="label" for="set-video-preset-hevc">x265 preset</label>
                         ${fieldDefault("video_preset_hevc")}
                       </div>
-                      <select id="set-video-preset-hevc" class="select" data-setting="video_preset_hevc" aria-describedby="hint-video_preset_hevc">
+                      <select id="set-video-preset-hevc" class="select" data-setting="video_preset_hevc" aria-describedby="hint-video_preset_hevc error-video_preset_hevc">
                         ${X265_PRESETS.map((p) => `<option value="${p}" ${s.video_preset_hevc === p ? "selected" : ""}>${p}</option>`).join("")}
                       </select>
                       ${fieldHint("video_preset_hevc")}
+                      ${fieldError("video_preset_hevc")}
                     </div>
-                    ${numberSettingField({ name: "video_crf_hevc_retry", label: "CRF on retry (0–51)", id: "set-video-crf-hevc-retry", value: s.video_crf_hevc_retry, min: 0, max: 51, step: 1 })}
+                    ${numberSettingField({ name: "video_crf_hevc_retry", label: numericRangeLabel("video_crf_hevc_retry", "CRF on retry"), id: "set-video-crf-hevc-retry", value: s.video_crf_hevc_retry })}
                   </div>
 
-                  <div class="field" data-field="convert_live_photo_videos">
-                    <label class="check"><input id="set-convert-live-photo-videos" type="checkbox" data-setting="convert_live_photo_videos" ${s.convert_live_photo_videos ? "checked" : ""} aria-describedby="hint-convert_live_photo_videos" /> Convert live photo videos ${fieldDefault("convert_live_photo_videos")}</label>
+                  <div class="field settings-span" data-field="convert_live_photo_videos">
+                    <label class="check"><input id="set-convert-live-photo-videos" type="checkbox" data-setting="convert_live_photo_videos" ${s.convert_live_photo_videos ? "checked" : ""} aria-describedby="hint-convert_live_photo_videos error-convert_live_photo_videos" /> Convert live photo videos ${fieldDefault("convert_live_photo_videos")}</label>
                     ${fieldHint("convert_live_photo_videos")}
-                    <p class="settings-advanced__note">Re-encodes the video of a live or motion photo to the target video codec and settings above, which is lossy; the original video is kept only if the result is not smaller. Off leaves it untouched when its still is converted.</p>
+                    ${fieldError("convert_live_photo_videos")}
                   </div>
 
-                  <div class="field" data-field="video_ffmpeg_args">
+                  <div class="field settings-span" data-field="video_ffmpeg_args">
                     <div class="field__labelrow">
                       <label class="label" for="set-video-ffmpeg-args">Extra ffmpeg arguments</label>
                       ${fieldDefault("video_ffmpeg_args")}
                     </div>
-                    <input id="set-video-ffmpeg-args" class="input" type="text" placeholder="e.g. -svtav1-params film-grain=8" data-setting="video_ffmpeg_args" aria-describedby="hint-video_ffmpeg_args error-video_ffmpeg_args" />
+                    <input id="set-video-ffmpeg-args" class="input" type="text" data-setting="video_ffmpeg_args" aria-describedby="hint-video_ffmpeg_args error-video_ffmpeg_args" />
                     ${fieldHint("video_ffmpeg_args")}
-                    <p class="settings-advanced__note">Appended just before the output file. Passed as typed, so a bad flag fails the conversion; a custom -svtav1-params or -map replaces the built-in one instead of merging, which can break HDR handling or stream selection.</p>
                     ${fieldError("video_ffmpeg_args")}
                   </div>
                 </div>
@@ -358,68 +368,70 @@ class SettingsPanel {
                   <label class="label" for="set-output-mode">Mode</label>
                   ${fieldDefault("output_mode")}
                 </div>
-                <select id="set-output-mode" class="select" data-setting="output_mode" aria-describedby="hint-output_mode">
+                <select id="set-output-mode" class="select" data-setting="output_mode" aria-describedby="hint-output_mode error-output_mode">
                   <option value="upload" ${s.output_mode === "upload" ? "selected" : ""}>Upload to Immich</option>
                   <option value="local" ${s.output_mode === "local" ? "selected" : ""}>Save locally, no upload</option>
                 </select>
                 ${fieldHint("output_mode")}
+                ${fieldError("output_mode")}
               </div>
 
-              <div class="output-local-fields form" data-output-local ${s.output_mode === "local" ? "" : "hidden"}>
+              <div class="output-local-fields" data-output-local ${s.output_mode === "local" ? "" : "hidden"}>
                 <div class="field" data-field="local_output_dir">
                   <div class="field__labelrow">
                     <label class="label" for="set-local-output-dir">Local output directory</label>
                     ${fieldDefault("local_output_dir")}
                   </div>
-                  <input id="set-local-output-dir" class="input" type="text" placeholder="/app/output" value="${escSetting(s.local_output_dir)}" data-setting="local_output_dir" aria-describedby="hint-local_output_dir error-local_output_dir" />
+                  <input id="set-local-output-dir" class="input" type="text" value="${escapeHtml(s.local_output_dir)}" data-setting="local_output_dir" aria-describedby="hint-local_output_dir error-local_output_dir" />
                   ${fieldHint("local_output_dir")}
                   ${fieldError("local_output_dir")}
                 </div>
               </div>
 
-              <fieldset class="fieldset">
+              <div class="field" data-field="local_keep_originals" data-output-mode="local" ${s.output_mode === "local" ? "" : "hidden"}>
+                <label class="check"><input id="set-local-keep-originals" type="checkbox" data-setting="local_keep_originals" ${s.local_keep_originals ? "checked" : ""} aria-describedby="hint-local_keep_originals error-local_keep_originals" /> Keep a copy of the original alongside ${fieldDefault("local_keep_originals")}</label>
+                ${fieldHint("local_keep_originals")}
+                ${fieldError("local_keep_originals")}
+              </div>
+
+              ${numberSettingField({ name: "concurrency", label: "Concurrency", id: "set-concurrency", value: s.concurrency })}
+
+              <div class="field settings-span" data-field="upload_external_assets" data-output-mode="upload" ${s.output_mode === "local" ? "hidden" : ""}>
+                <label class="check"><input id="set-upload-external-assets" type="checkbox" data-setting="upload_external_assets" ${s.upload_external_assets ? "checked" : ""} aria-describedby="hint-upload_external_assets error-upload_external_assets" /> Convert external library assets ${fieldDefault("upload_external_assets")}</label>
+                ${fieldHint("upload_external_assets")}
+                ${fieldError("upload_external_assets")}
+              </div>
+
+              <fieldset class="fieldset settings-span">
                 <legend class="label">When a converted file is larger than the original</legend>
-                <div class="check-list">
-                  <div class="field" data-field="enable_retry">
-                    <label class="check"><input id="set-enable-retry" type="checkbox" data-setting="enable_retry" ${s.enable_retry ? "checked" : ""} aria-describedby="hint-enable_retry" /> Retry once with stronger compression ${fieldDefault("enable_retry")}</label>
-                    ${fieldHint("enable_retry")}
-                  </div>
-                  <div class="field" data-field="accept_retry_output">
-                    <label class="check"><input id="set-accept-retry-output" type="checkbox" data-setting="accept_retry_output" ${s.accept_retry_output ? "checked" : ""} aria-describedby="hint-accept_retry_output" /> Keep retry output even if still larger ${fieldDefault("accept_retry_output")}</label>
-                    ${fieldHint("accept_retry_output")}
-                  </div>
-                  <div class="field" data-field="allow_larger">
-                    <label class="check"><input id="set-allow-larger" type="checkbox" data-setting="allow_larger" ${s.allow_larger ? "checked" : ""} aria-describedby="hint-allow_larger" /> Keep larger output without retrying ${fieldDefault("allow_larger")}</label>
-                    ${fieldHint("allow_larger")}
+                <div class="fieldset__body">
+                  <div class="check-list">
+                    <div class="field" data-field="enable_retry">
+                      <label class="check"><input id="set-enable-retry" type="checkbox" data-setting="enable_retry" ${s.enable_retry ? "checked" : ""} aria-describedby="hint-enable_retry error-enable_retry" /> Retry once with stronger compression ${fieldDefault("enable_retry")}</label>
+                      ${fieldHint("enable_retry")}
+                      ${fieldError("enable_retry")}
+                    </div>
+                    <div class="field" data-field="accept_retry_output">
+                      <label class="check"><input id="set-accept-retry-output" type="checkbox" data-setting="accept_retry_output" ${s.accept_retry_output ? "checked" : ""} aria-describedby="hint-accept_retry_output error-accept_retry_output" /> Keep retry output even if still larger ${fieldDefault("accept_retry_output")}</label>
+                      ${fieldHint("accept_retry_output")}
+                      ${fieldError("accept_retry_output")}
+                    </div>
+                    <div class="field" data-field="allow_larger">
+                      <label class="check"><input id="set-allow-larger" type="checkbox" data-setting="allow_larger" ${s.allow_larger ? "checked" : ""} aria-describedby="hint-allow_larger error-allow_larger" /> Keep larger output without retrying ${fieldDefault("allow_larger")}</label>
+                      ${fieldHint("allow_larger")}
+                      ${fieldError("allow_larger")}
+                    </div>
                   </div>
                 </div>
-                <p class="field__hint">Keeping larger output skips the retry check; otherwise a larger result is retried or skipped.</p>
               </fieldset>
-
-              <details class="settings-advanced">
-                <summary>Advanced output and performance</summary>
-                <div class="form">
-                  <div class="field" data-field="local_keep_originals" data-output-mode="local" ${s.output_mode === "local" ? "" : "hidden"}>
-                    <label class="check"><input id="set-local-keep-originals" type="checkbox" data-setting="local_keep_originals" ${s.local_keep_originals ? "checked" : ""} aria-describedby="hint-local_keep_originals" /> Keep a copy of the original alongside ${fieldDefault("local_keep_originals")}</label>
-                    ${fieldHint("local_keep_originals")}
-                  </div>
-
-                  <div class="field" data-field="upload_external_assets" data-output-mode="upload" ${s.output_mode === "local" ? "hidden" : ""}>
-                    <label class="check"><input id="set-upload-external-assets" type="checkbox" data-setting="upload_external_assets" ${s.upload_external_assets ? "checked" : ""} aria-describedby="hint-upload_external_assets" /> Convert external library assets ${fieldDefault("upload_external_assets")}</label>
-                    ${fieldHint("upload_external_assets")}
-                    <p class="settings-advanced__note">Converted files are stored in Immich's own storage, not the external folder, and the original file is deleted from the external folder when Immich empties its trash.</p>
-                  </div>
-
-                  ${numberSettingField({ name: "concurrency", label: "Concurrency", id: "set-concurrency", value: s.concurrency, min: 1, max: 32, step: 1 })}
-                </div>
-              </details>
             </div>
           </section>
         </form>
       </div>
     `;
 
-    // Set as properties too: these values routinely contain quotes and newlines.
+    // Set text inputs as properties so stored values with quotes or other
+    // special characters round-trip without being re-escaped by the markup.
     this.root.querySelector("#set-image-cjxl-args").value = s.image_cjxl_args;
     this.root.querySelector("#set-image-magick-args").value = s.image_magick_args;
     this.root.querySelector("#set-video-ffmpeg-args").value = s.video_ffmpeg_args;
@@ -484,17 +496,38 @@ class SettingsPanel {
     });
   }
 
+  syncRangeInput(name) {
+    const number = this.fieldEl(name);
+    const range = this.root.querySelector(`[data-range-for="${name}"]`);
+    if (!number || !range) return;
+    const bounds = SETTINGS_NUMERIC_BOUNDS[name];
+    const slider = bounds.slider ?? bounds;
+    range.min = String(slider.min);
+    range.step = String(slider.step);
+    const raw = number.value.trim();
+    const value = Number(raw);
+    const max = slider.max ?? bounds.max;
+    range.max = String(
+      raw !== "" && Number.isFinite(value) && value > max ? value : max
+    );
+    if (raw !== "" && Number.isFinite(value)) range.value = String(value);
+  }
+
+  syncAllRanges() {
+    this.root.querySelectorAll("[data-range-for]").forEach((range) => {
+      this.syncRangeInput(range.dataset.rangeFor);
+    });
+  }
+
   onFormChange(e) {
     const target = e.target;
     if (target.matches('input[type="range"][data-range-for]')) {
       const name = target.dataset.rangeFor;
       const number = this.fieldEl(name);
       if (number) number.value = target.value;
+      this.syncRangeInput(name);
     } else if (target.matches('input[type="number"][data-setting]')) {
-      const range = this.root.querySelector(`[data-range-for="${target.dataset.setting}"]`);
-      if (range && target.value.trim() !== "" && Number.isFinite(Number(target.value))) {
-        range.value = target.value;
-      }
+      this.syncRangeInput(target.dataset.setting);
     }
     if (target.id === "set-api-key" && target.value.trim() !== "") {
       this.clearApiKey = false;
@@ -545,10 +578,19 @@ class SettingsPanel {
       el.hidden = el.dataset.outputMode !== mode;
     });
 
-    const base = this.root.querySelector("#set-api-base").value.trim();
     const savedBase = String(this.settings.immich_api_base ?? "").trim();
-    this.root.querySelector("#set-api-base-notice").hidden = base === savedBase;
+    const base = this.root.querySelector("#set-api-base").value.trim();
+    const baseChanged = apiBaseChanged(base, savedBase);
+    const notice = this.root.querySelector("#set-api-base-notice");
+    notice.hidden = !baseChanged;
+    notice.textContent = apiBaseNoticeText(
+      baseChanged,
+      !!(this.settings && this.settings.immich_api_key_set),
+      this.clearApiKey,
+      this.root.querySelector("#set-api-key").value.trim() !== ""
+    );
 
+    this.syncAllRanges();
     this.updateApiKeyUI();
   }
 
@@ -558,30 +600,38 @@ class SettingsPanel {
     const state = this.root.querySelector("#set-api-key-state");
     const savedSet = !!(this.settings && this.settings.immich_api_key_set);
     const typed = input.value.trim() !== "";
+    const baseChanged = apiBaseChanged(
+      this.root.querySelector("#set-api-base").value,
+      this.settings ? this.settings.immich_api_base : ""
+    );
 
     if (this.clearApiKey) {
       input.placeholder = "Will be cleared when saved";
       btn.textContent = "Keep stored key";
       btn.disabled = false;
-      state.textContent = "API key will be cleared when you save.";
+    } else if (savedSet && baseChanged) {
+      input.placeholder = typed ? "New key for the new server" : "Enter key for new server";
+      btn.textContent = "Clear API key";
+      btn.disabled = false;
     } else if (savedSet) {
       input.placeholder = "•••••••• (stored; enter to replace)";
       btn.textContent = "Clear API key";
       btn.disabled = false;
-      state.textContent = typed
-        ? "New key will replace the stored key when you save."
-        : "A key is stored; leave blank to keep it.";
     } else if (typed) {
       input.placeholder = "Not set";
       btn.textContent = "Clear API key";
       btn.disabled = false;
-      state.textContent = "New key will be saved.";
     } else {
       input.placeholder = "Not set";
       btn.textContent = "Clear API key";
       btn.disabled = true;
-      state.textContent = "No API key stored.";
     }
+    state.textContent = apiKeyStateText({
+      savedSet,
+      typed,
+      clearKey: this.clearApiKey,
+      baseChanged,
+    });
   }
 
   onClearApiKey() {
@@ -615,6 +665,7 @@ class SettingsPanel {
   }
 
   updateDirtyControls(result) {
+    this.isDirty = !!result.dirty;
     const saveBtn = this.root.querySelector("#btn-save-settings");
     const discardBtn = this.root.querySelector("#btn-discard-settings");
     saveBtn.disabled = !result.dirty || this.saving;
@@ -636,13 +687,14 @@ class SettingsPanel {
   }
 
   applyValidationErrors(errors) {
+    const fieldErrors = errors || {};
     this.root.querySelectorAll("[data-error-for]").forEach((el) => {
       const name = el.dataset.errorFor;
-      const message = errors[name] || "";
+      const message = fieldErrors[name] || "";
       el.textContent = message;
       el.hidden = !message;
     });
-    const invalidNames = new Set(Object.keys(errors));
+    const invalidNames = new Set(Object.keys(fieldErrors));
     this.root.querySelectorAll("[data-setting], [data-range-for]").forEach((el) => {
       const name = el.dataset.setting || el.dataset.rangeFor;
       if (invalidNames.has(name)) el.setAttribute("aria-invalid", "true");
@@ -650,18 +702,27 @@ class SettingsPanel {
     });
   }
 
-  revealFirstError() {
-    const errorEl = this.root.querySelector("[data-error-for]:not([hidden])");
-    if (!errorEl) return;
-    const name = errorEl.dataset.errorFor;
+  revealFieldError(name) {
     const field = this.root.querySelector(`[data-field="${name}"]`);
     if (!field) return;
     const panel = field.closest("[data-settings-panel]");
-    if (panel) this.selectTab(panel.dataset.settingsPanel);
+    const tab = panel ? panel.dataset.settingsPanel : settingsFieldTab(name);
+    if (tab) this.selectTab(tab);
     const details = field.closest("details");
     if (details) details.open = true;
-    const control = field.querySelector(`[data-setting="${name}"]`) || field.querySelector("input, select, textarea");
-    if (control) control.focus();
+    const control =
+      field.querySelector(`[data-setting="${name}"]`) ||
+      field.querySelector("input, select, textarea, button");
+    if (control) control.focus({ preventScroll: true });
+    if (typeof field.scrollIntoView === "function") {
+      field.scrollIntoView({ block: "center" });
+    }
+  }
+
+  revealFirstError() {
+    const errorEl = this.root.querySelector("[data-error-for]:not([hidden])");
+    if (!errorEl) return;
+    this.revealFieldError(errorEl.dataset.errorFor);
   }
 
   resetFormFromSettings() {
@@ -669,8 +730,6 @@ class SettingsPanel {
     for (const name of Object.keys(SETTINGS_NUMERIC_BOUNDS)) {
       const el = this.fieldEl(name);
       el.value = String(s[name]);
-      const range = this.root.querySelector(`[data-range-for="${name}"]`);
-      if (range) range.value = String(s[name]);
     }
     for (const name of SETTINGS_STRING_FIELDS) {
       this.fieldEl(name).value = String(s[name] ?? "");
@@ -686,6 +745,7 @@ class SettingsPanel {
     this.renderedVideoTarget = s.video_target_codec;
     this.root.querySelector("#set-api-key").value = "";
     this.clearApiKey = false;
+    this.syncAllRanges();
   }
 
   discard() {
@@ -751,17 +811,28 @@ class SettingsPanel {
     try {
       const updated = await api.put("/settings", result.payload);
       this.settings = updated;
-      this.clearApiKey = false;
-      this.root.querySelector("#set-api-key").value = "";
+      this.resetFormFromSettings();
+      this.updateConditionalUI();
+      this.applyValidationErrors({});
       this.root.querySelector("#connection-status").textContent = "";
       this.root.querySelector("#connection-status").className = "status";
-      this.updateConditionalUI();
-      statusEl.textContent = "Saved";
-      statusEl.className = "status status--ok";
+      const saveStatus = saveStatusForResponse(updated);
+      statusEl.textContent = saveStatus.text;
+      statusEl.className = `status status--${saveStatus.tone}`;
       if (window.refreshShell) window.refreshShell();
     } catch (err) {
-      statusEl.textContent = err.message;
-      statusEl.className = "status status--fail";
+      const mapped = err.validationErrors
+        ? mapServerValidationErrors(err.validationErrors)
+        : { errors: {}, general: [] };
+      if (Object.keys(mapped.errors).length > 0) {
+        this.applyValidationErrors(mapped.errors);
+        statusEl.textContent = "Fix the highlighted fields.";
+        statusEl.className = "status status--fail";
+        this.revealFirstError();
+      } else {
+        statusEl.textContent = err.message;
+        statusEl.className = "status status--fail";
+      }
     } finally {
       this.saving = false;
       this.updateDirtyControls(this.computeUpdate());

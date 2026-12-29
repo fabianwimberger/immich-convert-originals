@@ -37,6 +37,13 @@ test("validation errors read as their messages", async () => {
 
   assert.equal(err.message, "Input should be less than or equal to 100");
   assert.equal(err.status, 422);
+  assert.deepEqual(err.validationErrors, [
+    {
+      type: "less_than_equal",
+      loc: ["body", "image_quality_heic"],
+      msg: "Input should be less than or equal to 100",
+    },
+  ]);
 });
 
 test("several validation errors are joined", async () => {

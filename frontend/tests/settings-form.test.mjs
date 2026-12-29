@@ -15,16 +15,27 @@ const fieldsSource = read("../js/settings-fields.js");
 const panelSource = read("../js/settings-panel.js");
 const schemaSource = read("../../backend/app/models/schemas.py");
 
-const sandbox = vm.createContext({});
+const sandbox = vm.createContext({ URL });
 const {
+  SETTINGS_FIELDS,
   SETTINGS_NUMERIC_BOUNDS,
   SETTINGS_BOOLEAN_FIELDS,
   SETTINGS_STRING_FIELDS,
+  SETTINGS_TAB_FIELDS,
+  SETTINGS_FIELD_TAB,
   validateNumericSetting,
   validateCustomArgs,
   buildSettingsUpdate,
+  fieldHint,
+  mapServerValidationErrors,
+  numericRangeLabel,
+  normalizeApiBase,
+  apiBaseChanged,
+  apiBaseNoticeText,
+  apiKeyStateText,
+  saveStatusForResponse,
 } = vm.runInContext(
-  `${fieldsSource}\n;({ SETTINGS_NUMERIC_BOUNDS, SETTINGS_BOOLEAN_FIELDS, SETTINGS_STRING_FIELDS, validateNumericSetting, validateCustomArgs, buildSettingsUpdate });`,
+  `${fieldsSource}\n;({ SETTINGS_FIELDS, SETTINGS_NUMERIC_BOUNDS, SETTINGS_BOOLEAN_FIELDS, SETTINGS_STRING_FIELDS, SETTINGS_TAB_FIELDS, SETTINGS_FIELD_TAB, validateNumericSetting, validateCustomArgs, buildSettingsUpdate, fieldHint, mapServerValidationErrors, numericRangeLabel, normalizeApiBase, apiBaseChanged, apiBaseNoticeText, apiKeyStateText, saveStatusForResponse });`,
   sandbox
 );
 
@@ -112,8 +123,6 @@ test("only changed fields are sent, with exact numeric values preserved", () => 
   const draft = draftFromSaved();
   draft.concurrency = "5";
   draft.enable_retry = false;
-  draft.image_target_format = "avif";
-  draft.image_quality_avif = "70";
   draft.image_distance = "1.25";
   draft.video_audio_bitrate = " 96k ";
   draft.immich_api_base = "  https://new.example.com/api  ";
@@ -122,11 +131,9 @@ test("only changed fields are sent, with exact numeric values preserved", () => 
   assert.equal(result.dirty, true);
   assert.deepEqual(plain(result.payload), {
     image_distance: 1.25,
-    image_quality_avif: 70,
     enable_retry: false,
     immich_api_base: "https://new.example.com/api",
     video_audio_bitrate: "96k",
-    image_target_format: "avif",
     concurrency: 5,
   });
 });
@@ -302,4 +309,202 @@ test("numeric bounds cover every SettingsUpdate numeric field", () => {
     assert.equal(validateNumericSetting(name, String(bounds.min)).ok, true);
     assert.equal(validateNumericSetting(name, String(bounds.min - 1)).ok, false);
   }
+  assert.equal(numericRangeLabel("video_crf", "CRF", "lower is better"), "CRF (0–63, lower is better)");
+  assert.equal(numericRangeLabel("video_max_dimension", "Max dimension"), "Max dimension (0+)");
+  assert.deepEqual(
+    { max: SETTINGS_NUMERIC_BOUNDS.image_distance.slider.max, step: SETTINGS_NUMERIC_BOUNDS.image_distance.slider.step },
+    { max: 3, step: 0.05 }
+  );
+});
+
+test("hidden format blocks keep drafts but are not validated, dirty or sent", () => {
+  const hiddenImage = draftFromSaved();
+  hiddenImage.image_quality_heic = "500";
+  hiddenImage.image_quality_avif = "500";
+  hiddenImage.video_preset_hevc = "not-a-preset";
+  const ignored = buildSettingsUpdate(saved, hiddenImage);
+  assert.deepEqual(plain(ignored.errors), {});
+  assert.equal(ignored.dirty, false);
+  assert.deepEqual(plain(ignored.payload), {});
+
+  const changedHidden = draftFromSaved();
+  changedHidden.image_quality_heic = "90";
+  changedHidden.video_preset_hevc = "fast";
+  const changed = buildSettingsUpdate(saved, changedHidden);
+  assert.deepEqual(plain(changed.errors), {});
+  assert.equal(changed.dirty, false);
+  assert.deepEqual(plain(changed.payload), {});
+
+  const heic = draftFromSaved();
+  heic.image_target_format = "heic";
+  heic.image_quality_heic = "500";
+  const invalidActive = buildSettingsUpdate(saved, heic);
+  assert.equal(invalidActive.errors.image_quality_heic, "Enter a value between 0 and 100.");
+  assert.equal(invalidActive.dirty, true);
+  assert.equal(invalidActive.payload.image_target_format, "heic");
+  assert.equal(invalidActive.payload.image_quality_heic, undefined);
+
+  // Switching back to the saved format keeps the draft in the field (the panel
+  // does not clear DOM inputs), but it is clean again until selected.
+  heic.image_target_format = "jxl";
+  assert.equal(buildSettingsUpdate(saved, heic).dirty, false);
+
+  const hevc = draftFromSaved();
+  hevc.video_target_codec = "hevc";
+  hevc.video_crf = "999";
+  hevc.video_preset = "99";
+  hevc.video_preset_hevc = "fast";
+  const video = buildSettingsUpdate(saved, hevc);
+  assert.deepEqual(plain(video.errors), {});
+  assert.deepEqual(plain(video.payload), {
+    video_target_codec: "hevc",
+    video_preset_hevc: "fast",
+  });
+});
+
+test("custom arguments fail on unbalanced quotes and trailing escapes like shlex", () => {
+  for (const value of ['-a "unclosed', "'unclosed", 'abc\\']) {
+    const result = validateCustomArgs(value);
+    assert.equal(result.ok, false, value);
+  }
+  assert.equal(
+    validateCustomArgs('-a "unclosed').error,
+    "Could not be parsed: No closing quotation."
+  );
+  assert.equal(
+    validateCustomArgs("abc\\").error,
+    "Could not be parsed: No escaped character."
+  );
+  // Python shlex: single quotes are literal, double quotes escape only \" and \\.
+  for (const value of ["'abc\\'", 'a "b\\c"', '"a\\\\"', '""', 'a\\ b']) {
+    assert.equal(validateCustomArgs(value).ok, true, value);
+  }
+  const draft = draftFromSaved();
+  draft.video_ffmpeg_args = '-vf "scale=1280:720';
+  const result = buildSettingsUpdate(saved, draft);
+  assert.equal(result.errors.video_ffmpeg_args, "Could not be parsed: No closing quotation.");
+  assert.equal(result.payload.video_ffmpeg_args, undefined);
+  assert.equal(result.dirty, true);
+});
+
+test("server 422 details map to field errors and tabs", () => {
+  const mapped = mapServerValidationErrors([
+    {
+      loc: ["body", "image_magick_args"],
+      msg: "Value error, could not be parsed: No closing quotation",
+    },
+    { loc: ["body", "video_crf"], msg: "Input should be less than or equal to 63" },
+    { loc: ["body", "unknown_field"], msg: "Unexpected field" },
+  ]);
+  assert.deepEqual(plain(mapped.errors), {
+    image_magick_args: "Could not be parsed: No closing quotation.",
+    video_crf: "Input should be less than or equal to 63.",
+  });
+  assert.deepEqual(plain(mapped.general), ["Unexpected field."]);
+  assert.equal(SETTINGS_FIELD_TAB.image_magick_args, "images");
+  assert.equal(SETTINGS_FIELD_TAB.video_crf, "videos");
+  assert.equal(SETTINGS_FIELD_TAB.immich_api_base, "connection");
+  assert.equal(SETTINGS_FIELD_TAB.upload_external_assets, "output");
+
+  const modeled = [
+    ...Object.keys(SETTINGS_NUMERIC_BOUNDS),
+    ...SETTINGS_BOOLEAN_FIELDS,
+    ...SETTINGS_STRING_FIELDS,
+    "convert_image_formats",
+    "convert_video_codecs",
+    "immich_api_key",
+  ];
+  for (const field of modeled) {
+    assert.ok(SETTINGS_FIELD_TAB[field], `no tab mapping for ${field}`);
+  }
+  for (const [tab, fields] of Object.entries(SETTINGS_TAB_FIELDS)) {
+    assert.ok(fields.length > 0, `empty tab ${tab}`);
+    for (const field of fields) assert.ok(modeled.includes(field), `stale ${field}`);
+  }
+});
+
+test("field hints show examples and accurate external-library wording", () => {
+  assert.match(fieldHint("image_distance"), /Example: 1\.5 for noticeably smaller/);
+  assert.match(fieldHint("video_crf"), /Example: 30 for near-lossless/);
+  assert.match(fieldHint("image_distance"), /id="hint-image_distance"/);
+  assert.equal(SETTINGS_FIELDS.upload_external_assets.description.includes("move"), false);
+  assert.match(
+    SETTINGS_FIELDS.upload_external_assets.description,
+    /stored in Immich's own storage/
+  );
+  assert.match(
+    SETTINGS_FIELDS.upload_external_assets.description,
+    /original file is deleted from the external folder/
+  );
+  // Hints should add information rather than repeat the checkbox label.
+  assert.doesNotMatch(SETTINGS_FIELDS.include_archived.description, /^Also include archived assets/i);
+  assert.doesNotMatch(SETTINGS_FIELDS.enable_retry.description, /^Retry once with stronger compression/i);
+  const panel = read("../js/settings-panel.js");
+  for (const field of [
+    ...Object.keys(SETTINGS_NUMERIC_BOUNDS),
+    ...SETTINGS_BOOLEAN_FIELDS,
+    ...SETTINGS_STRING_FIELDS,
+    "convert_image_formats",
+    "convert_video_codecs",
+    "immich_api_key",
+  ]) {
+    const hasLiteralError =
+      panel.includes(`fieldError("${field}")`) ||
+      panel.includes(`fieldError("${field}")`);
+    if (!(field in SETTINGS_NUMERIC_BOUNDS)) {
+      assert.ok(hasLiteralError, `missing inline error slot for ${field}`);
+    }
+  }
+});
+
+test("API base comparison and key guidance match the cleared-key behavior", () => {
+  assert.equal(normalizeApiBase(""), "");
+  assert.equal(
+    apiBaseChanged("https://photos.example.com/api/", "https://photos.example.com/api"),
+    false
+  );
+  assert.equal(
+    apiBaseChanged("HTTPS://PHOTOS.EXAMPLE.COM:443/api/", "https://photos.example.com/api"),
+    false
+  );
+  assert.equal(
+    apiBaseChanged("http://photos.example.com/api", "https://photos.example.com/api"),
+    true
+  );
+  assert.equal(
+    apiBaseChanged("https://new.example.com/api", "https://old.example.com/api"),
+    true
+  );
+
+  assert.equal(apiBaseNoticeText(false, true, false, false), "");
+  const notice = apiBaseNoticeText(true, true, false, false);
+  assert.match(notice, /stored API key is cleared when you save/);
+  assert.match(notice, /enter the key for the new server/);
+  const unchangedGuidance = apiKeyStateText({
+    savedSet: true,
+    typed: false,
+    clearKey: false,
+    baseChanged: false,
+  });
+  assert.match(unchangedGuidance, /leave blank to keep it/);
+  const changedGuidance = apiKeyStateText({
+    savedSet: true,
+    typed: false,
+    clearKey: false,
+    baseChanged: true,
+  });
+  assert.doesNotMatch(changedGuidance, /leave blank to keep it/);
+  assert.match(changedGuidance, /API base changed/);
+  assert.match(changedGuidance, /cleared on save/);
+  assert.match(
+    apiKeyStateText({ savedSet: true, typed: true, clearKey: false, baseChanged: false }),
+    /New key will replace the stored key/
+  );
+
+  assert.equal(saveStatusForResponse({ immich_api_key_cleared: true }).tone, "warn");
+  assert.match(
+    saveStatusForResponse({ immich_api_key_cleared: true }).text,
+    /stored API key was cleared/
+  );
+  assert.deepEqual(plain(saveStatusForResponse({})), { text: "Saved", tone: "ok" });
 });

@@ -16,15 +16,15 @@ const SETTINGS_FIELDS = {
     default: "Images + Videos",
   },
   include_archived: {
-    description: "Also include archived assets.",
+    description: "Archived assets are skipped unless enabled.",
     default: "off",
   },
   include_deleted: {
-    description: "Also include assets in Immich's trash.",
+    description: "Assets in Immich's trash are skipped unless enabled.",
     default: "off",
   },
   convert_image_formats: {
-    description: "Image formats runs may convert; anything unchecked is skipped before download.",
+    description: "Images in unchecked formats are skipped before download.",
     default: "all",
   },
   image_target_format: {
@@ -50,7 +50,7 @@ const SETTINGS_FIELDS = {
     default: "80",
   },
   image_quality_heic_retry: {
-    description: "HEIC quality used when the first pass is larger than the original.",
+    description: "Quality used when the first pass is larger than the original.",
     default: "60",
   },
   image_quality_avif: {
@@ -58,7 +58,7 @@ const SETTINGS_FIELDS = {
     default: "75",
   },
   image_quality_avif_retry: {
-    description: "AVIF quality used when the first pass is larger than the original.",
+    description: "Quality used when the first pass is larger than the original.",
     default: "55",
   },
   video_target_codec: {
@@ -66,7 +66,7 @@ const SETTINGS_FIELDS = {
     default: "AV1",
   },
   convert_video_codecs: {
-    description: "Source codecs runs may convert; the target codec is always skipped.",
+    description: "Videos in unchecked codecs are skipped after download; the target codec is always skipped.",
     default: "all",
   },
   video_crf: {
@@ -108,34 +108,34 @@ const SETTINGS_FIELDS = {
     example: "e.g. 96k, 128k",
   },
   image_cjxl_args: {
-    description: "Extra cjxl arguments for lossless JPEG-to-JXL repacks.",
+    description: "Passed as typed to cjxl before the input file on lossless JPEG-to-JXL repacks; a bad flag fails the conversion.",
     default: "none",
     example: "e.g. --faster_decoding=1",
   },
   image_magick_args: {
-    description: "Extra ImageMagick arguments for conversions through ImageMagick.",
+    description: "Passed as typed to ImageMagick before the output file, including the JXL fallback; a bad flag fails the conversion.",
     default: "none",
     example: "e.g. -strip",
   },
   video_ffmpeg_args: {
-    description: "Extra ffmpeg arguments appended before the output file.",
+    description: "Passed as typed to ffmpeg before the output file; a custom -svtav1-params or -map replaces the built-in one, which can break HDR or stream selection.",
     default: "none",
     example: "e.g. -svtav1-params film-grain=8",
   },
   convert_live_photo_videos: {
-    description: "Convert the video of live photos with the settings above.",
+    description: "Re-encodes live photo videos with the target codec and quality above; lossy, original kept only if the result is not smaller. Off leaves them untouched.",
     default: "on",
   },
   enable_retry: {
-    description: "Retry once with stronger compression if output is larger than the original.",
+    description: "Only runs when the first pass is larger than the original.",
     default: "on",
   },
   accept_retry_output: {
-    description: "Keep the retry result even if it is still larger than the original.",
+    description: "Without this, an asset whose retry is still larger is skipped.",
     default: "off",
   },
   allow_larger: {
-    description: "Skip the larger-output check and keep the first pass even if larger.",
+    description: "Skips retry and the larger-file check entirely.",
     default: "off",
   },
   concurrency: {
@@ -153,21 +153,29 @@ const SETTINGS_FIELDS = {
     example: "e.g. /app/output",
   },
   local_keep_originals: {
-    description: "Copy the untouched original alongside converted files in an originals/ subfolder.",
+    description: "Copies the untouched original into an originals/ subfolder.",
     default: "off",
   },
   upload_external_assets: {
-    description: "Convert external library assets too; their originals move into Immich storage and leave the external folder when trash is emptied.",
+    description: "Converted files are stored in Immich's own storage, not the external folder; the original file is deleted from the external folder when Immich empties its trash.",
     default: "off",
   },
 };
 
 /** Numeric bounds copied from SettingsUpdate in backend/app/models/schemas.py.
  * Every numeric setting is required because the database stores a concrete
- * value and an empty input must not silently mean "leave unchanged". */
+ * value and an empty input must not silently mean "leave unchanged". `slider`
+ * narrows the range control where the useful range is smaller than the input
+ * bound (the numeric input still accepts the full range). */
 const SETTINGS_NUMERIC_BOUNDS = {
-  image_distance: { min: 0, max: 25, step: 0.1, integer: false },
-  image_distance_retry: { min: 0, max: 25, step: 0.1, integer: false },
+  image_distance: {
+    min: 0,
+    max: 25,
+    step: 0.05,
+    integer: false,
+    slider: { min: 0, max: 3, step: 0.05 },
+  },
+  image_distance_retry: { min: 0, max: 25, step: 0.05, integer: false },
   image_jxl_effort: { min: 1, max: 10, step: 1, integer: true },
   image_quality_heic: { min: 0, max: 100, step: 1, integer: true },
   image_quality_heic_retry: { min: 0, max: 100, step: 1, integer: true },
@@ -181,6 +189,23 @@ const SETTINGS_NUMERIC_BOUNDS = {
   video_crf_hevc_retry: { min: 0, max: 51, step: 1, integer: true },
   concurrency: { min: 1, max: 32, step: 1, integer: true },
 };
+
+/** Mirrors MAX_CUSTOM_ARGS_LENGTH in backend/app/models/schemas.py. */
+const SETTINGS_CUSTOM_ARGS_MAX_LENGTH = 2000;
+
+function numericRangeText(name) {
+  const bounds = SETTINGS_NUMERIC_BOUNDS[name];
+  if (!bounds) return "";
+  return bounds.max === null
+    ? `${bounds.min}+`
+    : `${bounds.min}–${bounds.max}`;
+}
+
+function numericRangeLabel(name, base, suffix = "") {
+  const range = numericRangeText(name);
+  if (!range) return base;
+  return `${base} (${range}${suffix ? `, ${suffix}` : ""})`;
+}
 
 /** Editable boolean settings, in no particular UI order. */
 const SETTINGS_BOOLEAN_FIELDS = [
@@ -226,6 +251,77 @@ const SETTINGS_ARG_FIELDS = new Set([
   "video_ffmpeg_args",
 ]);
 
+/** Settings fields per tab, used for server-error mapping and coverage tests. */
+const SETTINGS_TAB_FIELDS = {
+  connection: ["immich_api_base", "immich_api_key", "immich_allow_insecure_ssl"],
+  convert: [
+    "asset_types",
+    "include_archived",
+    "include_deleted",
+    "convert_image_formats",
+    "convert_video_codecs",
+  ],
+  images: [
+    "image_target_format",
+    "image_distance",
+    "image_distance_retry",
+    "image_jxl_effort",
+    "image_quality_heic",
+    "image_quality_heic_retry",
+    "image_quality_avif",
+    "image_quality_avif_retry",
+    "image_cjxl_args",
+    "image_magick_args",
+  ],
+  videos: [
+    "video_target_codec",
+    "video_crf",
+    "video_crf_retry",
+    "video_preset",
+    "video_crf_hevc",
+    "video_crf_hevc_retry",
+    "video_preset_hevc",
+    "video_max_dimension",
+    "video_audio_bitrate",
+    "convert_live_photo_videos",
+    "video_ffmpeg_args",
+  ],
+  output: [
+    "output_mode",
+    "local_output_dir",
+    "local_keep_originals",
+    "upload_external_assets",
+    "enable_retry",
+    "accept_retry_output",
+    "allow_larger",
+    "concurrency",
+  ],
+};
+
+const SETTINGS_FIELD_TAB = Object.fromEntries(
+  Object.entries(SETTINGS_TAB_FIELDS).flatMap(([tab, fields]) =>
+    fields.map((field) => [field, tab])
+  )
+);
+
+function settingsFieldTab(name) {
+  return SETTINGS_FIELD_TAB[name] || null;
+}
+
+/** Fields that belong to a conditional target-format / target-codec block.
+ * Hidden blocks are neither validated nor sent until their target is selected
+ * again. */
+const SETTINGS_IMAGE_FORMAT_GROUPS = {
+  jxl: ["image_distance", "image_distance_retry", "image_jxl_effort"],
+  heic: ["image_quality_heic", "image_quality_heic_retry"],
+  avif: ["image_quality_avif", "image_quality_avif_retry"],
+};
+
+const SETTINGS_VIDEO_CODEC_GROUPS = {
+  av1: ["video_crf", "video_preset", "video_crf_retry"],
+  hevc: ["video_crf_hevc", "video_crf_hevc_retry", "video_preset_hevc"],
+};
+
 /** Client-side mirror of the backend numeric bounds. Empty input is an error;
  * decimal strings are rejected for integer fields instead of being truncated. */
 function validateNumericSetting(name, raw) {
@@ -255,17 +351,63 @@ function validateNumericSetting(name, raw) {
   return { ok: true, value };
 }
 
-/** Mirrors the backend custom-argument checks that can be done without a
- * shell parser; unbalanced quotes are left to the server's shlex check. */
+/** Returns the Python shlex error for unbalanced quotes or a trailing
+ * backslash, or null when the value parses. Only the quoting rules that can
+ * fail are mirrored; splitting itself stays on the backend. */
+function shlexParseError(value) {
+  let quote = null;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") {
+        const next = value[i + 1];
+        if (next === undefined) return "No escaped character";
+        if (next === '"' || next === "\\") i++;
+      } else if (ch === '"') {
+        quote = null;
+      }
+    } else if (ch === "\\") {
+      if (i + 1 >= value.length) return "No escaped character";
+      i++;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    }
+  }
+  return quote ? "No closing quotation" : null;
+}
+
+/** Mirrors the backend custom-argument checks, including quote balance. */
 function validateCustomArgs(raw) {
-  const value = String(raw ?? "").trim();
+  const value = String(raw ?? "");
+  if (value.length > SETTINGS_CUSTOM_ARGS_MAX_LENGTH) {
+    return {
+      ok: false,
+      error: `Must be at most ${SETTINGS_CUSTOM_ARGS_MAX_LENGTH} characters.`,
+    };
+  }
   if (value.includes("\0")) {
     return { ok: false, error: "Must not contain null bytes." };
   }
-  if (value.length > 2000) {
-    return { ok: false, error: "Must be at most 2000 characters." };
+  const parseError = shlexParseError(value);
+  if (parseError) {
+    return { ok: false, error: `Could not be parsed: ${parseError}.` };
   }
   return { ok: true, value };
+}
+
+/** True when a conditional field is visible for the draft's selected format,
+ * codec or mode. Hidden conditional values keep their draft in the form but
+ * are ignored until that option is selected again. */
+function isSettingActiveForDraft(name, draft) {
+  for (const [format, fields] of Object.entries(SETTINGS_IMAGE_FORMAT_GROUPS)) {
+    if (fields.includes(name)) return draft.image_target_format === format;
+  }
+  for (const [codec, fields] of Object.entries(SETTINGS_VIDEO_CODEC_GROUPS)) {
+    if (fields.includes(name)) return draft.video_target_codec === codec;
+  }
+  return true;
 }
 
 /** Order-insensitive key for a comma-separated allow-list. */
@@ -288,10 +430,10 @@ function videoCodecListKey(csv, targetCodec) {
 }
 
 /** Builds a partial SettingsUpdate from the current form draft and the saved
- * settings, returning per-field errors and a dirty flag. Only changed fields
- * are sent, so untouched values (including an API key when its field is
- * blank) are omitted from the PUT body. All eight combinations of the three
- * retry booleans round-trip unchanged. */
+ * settings, returning per-field errors and a dirty flag. Only changed, active
+ * fields are sent, so untouched values (including an API key when its field is
+ * blank) are omitted from the PUT body. Retry boolean combinations round-trip
+ * unchanged. */
 function buildSettingsUpdate(savedSettings, draft, options = {}) {
   const saved = savedSettings || {};
   const errors = {};
@@ -299,6 +441,7 @@ function buildSettingsUpdate(savedSettings, draft, options = {}) {
   let dirty = false;
 
   for (const name of Object.keys(SETTINGS_NUMERIC_BOUNDS)) {
+    if (!isSettingActiveForDraft(name, draft)) continue;
     const raw = draft[name];
     const result = validateNumericSetting(name, raw);
     if (!result.ok) {
@@ -321,6 +464,7 @@ function buildSettingsUpdate(savedSettings, draft, options = {}) {
   }
 
   for (const name of SETTINGS_STRING_FIELDS) {
+    if (!isSettingActiveForDraft(name, draft)) continue;
     let value = String(draft[name] ?? "");
     if (SETTINGS_TRIM_FIELDS.has(name)) value = value.trim();
     if (SETTINGS_ARG_FIELDS.has(name)) {
@@ -378,6 +522,108 @@ function buildSettingsUpdate(savedSettings, draft, options = {}) {
   return { payload, errors, dirty };
 }
 
+/** Pydantic/FastAPI validation detail {loc, msg} mapped to Settings fields. */
+function normalizeServerErrorMessage(message) {
+  let text = String(message ?? "").trim();
+  text = text.replace(/^Value error,\s*/i, "");
+  if (!text) return "Invalid value.";
+  text = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+function settingNameFromLoc(loc) {
+  if (!Array.isArray(loc)) return null;
+  for (let i = loc.length - 1; i >= 0; i--) {
+    const part = loc[i];
+    if (
+      typeof part === "string" &&
+      Object.prototype.hasOwnProperty.call(SETTINGS_FIELD_TAB, part)
+    ) {
+      return part;
+    }
+  }
+  return null;
+}
+
+/** Maps a FastAPI 422 detail array to inline field errors plus messages that
+ * could not be tied to a field. */
+function mapServerValidationErrors(detail) {
+  const errors = {};
+  const general = [];
+  if (!Array.isArray(detail)) return { errors, general };
+  for (const item of detail) {
+    const message = normalizeServerErrorMessage(item?.msg);
+    const field = settingNameFromLoc(item?.loc);
+    if (field) {
+      errors[field] = errors[field] ? `${errors[field]} ${message}` : message;
+    } else {
+      general.push(message);
+    }
+  }
+  return { errors, general };
+}
+
+/** Mirrors the backend's URL comparison: trailing slashes, host case and
+ * default ports do not make a different API base. */
+function normalizeApiBase(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return raw.replace(/\/+$/, "");
+    }
+    const path = url.pathname.replace(/\/+$/, "");
+    return `${url.protocol}//${url.host.toLowerCase()}${path}${url.search}`;
+  } catch (_) {
+    return raw.replace(/\/+$/, "");
+  }
+}
+
+function apiBaseChanged(current, saved) {
+  return normalizeApiBase(current) !== normalizeApiBase(saved);
+}
+
+/** Guidance shown above the API key input when the base URL changes. */
+function apiBaseNoticeText(baseChanged, hasStoredKey, clearKey, hasTypedKey) {
+  if (!baseChanged) return "";
+  if (hasTypedKey) {
+    return "This changes the Immich server URL. The new API key will be stored for it when you save.";
+  }
+  if (hasStoredKey && !clearKey) {
+    return "This changes the Immich server URL. The stored API key is cleared when you save; enter the key for the new server.";
+  }
+  return "This changes the Immich server URL. Enter the API key for the new server.";
+}
+
+/** State hint next to the API key input. Never promises a stored key survives
+ * an API base URL change. */
+function apiKeyStateText({ savedSet, typed, clearKey, baseChanged }) {
+  if (clearKey) return "API key will be cleared when you save.";
+  if (savedSet && baseChanged) {
+    return typed
+      ? "New key will be saved with the new API base."
+      : "API base changed; enter the key for the new server. The stored key is cleared on save.";
+  }
+  if (savedSet) {
+    return typed
+      ? "New key will replace the stored key when you save."
+      : "A key is stored. Enter a new key to replace it, or leave blank to keep it.";
+  }
+  if (typed) return "New key will be saved.";
+  return "No API key stored.";
+}
+
+function saveStatusForResponse(updated) {
+  if (updated && updated.immich_api_key_cleared) {
+    return {
+      text: "Saved. The API base URL changed and the stored API key was cleared; enter the key again.",
+      tone: "warn",
+    };
+  }
+  return { text: "Saved", tone: "ok" };
+}
+
 /** What each target format means for an original once it leaves Immich:
  * whether the pixels survive untouched, and which apps can open it. */
 const FORMAT_NOTES = {
@@ -394,12 +640,21 @@ function formatNote(format) {
   return `<p class="field__hint">${note} <a href="https://github.com/fabianwimberger/immich-convert-originals#image-formats" target="_blank" rel="noopener">Format guidance</a></p>`;
 }
 
-/** Concise description hint markup for a field, or "" if the field has no
- * metadata. Defaults are rendered separately by fieldDefault(). */
+function formatFieldExample(example) {
+  if (!example) return "";
+  const text = String(example).replace(/^e\.g\.\s*/i, "");
+  return `Example: ${text}${/[.!?]$/.test(text) ? "" : "."}`;
+}
+
+/** Concise description and example hint markup for a field, or "" if the
+ * field has no metadata. Defaults are rendered separately by fieldDefault(). */
 function fieldHint(name) {
   const f = SETTINGS_FIELDS[name];
   if (!f) return "";
-  return `<p class="field__hint" id="hint-${name}">${f.description}</p>`;
+  const example = f.example
+    ? ` <span class="field__example">${formatFieldExample(f.example)}</span>`
+    : "";
+  return `<p class="field__hint" id="hint-${name}">${f.description}${example}</p>`;
 }
 
 /** Small trailing default label for a field. */
