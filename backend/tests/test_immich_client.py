@@ -771,6 +771,13 @@ class TestGetThumbnail:
         assert content is None
         assert "HTTP 404" in error
 
+    @pytest.mark.parametrize("asset_id", ["abc?bar=1", "abc#foo", "a/b", "a%2Fb"])
+    @responses.activate
+    def test_rejects_unsafe_asset_id(self, client, asset_id):
+        with pytest.raises(ValueError, match="Unsafe asset ID"):
+            client.get_thumbnail(asset_id)
+        assert len(responses.calls) == 0
+
     @responses.activate
     def test_exception_returns_error(self, client, monkeypatch):
         monkeypatch.setattr("app.services.immich_client.time.sleep", lambda s: None)

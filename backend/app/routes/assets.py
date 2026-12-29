@@ -9,6 +9,7 @@ from fastapi.responses import Response
 
 from app.dependencies import get_immich_client
 from app.models.schemas import AssetItem, AssetListResponse
+from app.security import validate_asset_id
 from app.services.immich_client import Asset, ImmichClient
 
 from collections import OrderedDict
@@ -261,6 +262,10 @@ async def list_assets(
 async def get_thumbnail(
     asset_id: str, client: ImmichClient = Depends(get_immich_client)
 ):
+    try:
+        validate_asset_id(asset_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     cache_key = _thumbnail_cache_key(client, asset_id)
     cached = _cached_thumbnail(cache_key)
     if cached is None:

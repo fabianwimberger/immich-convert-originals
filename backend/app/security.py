@@ -1,5 +1,6 @@
 """Shared security helpers: URL validation and secret redaction."""
 
+import re
 from urllib.parse import urlunsplit
 
 from urllib3.exceptions import LocationParseError
@@ -12,6 +13,15 @@ REDACTED_API_KEY = "***"
 
 _ORIGIN_SCHEMES = frozenset({"http", "https"})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+
+_SAFE_ASSET_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
+
+
+def validate_asset_id(asset_id: str) -> str:
+    """Reject asset IDs that could alter a path, query or fragment."""
+    if not isinstance(asset_id, str) or not _SAFE_ASSET_ID_RE.fullmatch(asset_id):
+        raise ValueError(f"Unsafe asset ID: {asset_id!r}")
+    return asset_id
 
 
 def validate_immich_api_base(value: str) -> str:

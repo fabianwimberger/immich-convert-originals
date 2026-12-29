@@ -28,7 +28,7 @@ from app.database import AsyncSessionLocal
 from app.models.asset_outcome import FINAL_STATUSES, AssetOutcome
 from app.models.run import Run
 from app.models.settings import SETTINGS_ROW_ID, Settings
-from app.security import normalize_immich_api_base
+from app.security import normalize_immich_api_base, validate_asset_id
 from app.services.immich_client import Asset, ImmichClient
 from app.services.transcode import (
     has_motion_photo_tags,
@@ -103,15 +103,8 @@ def _get_image_quality(
     return cfg.get(key, 2.0 if retry else 1.0)
 
 
-_SAFE_ASSET_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 _SAFE_TARGET_FORMAT_RE = re.compile(r"^[a-z0-9]{1,8}$")
 _SAFE_EXTENSION_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
-
-
-def _validate_asset_id(asset_id: str) -> str:
-    if not isinstance(asset_id, str) or not _SAFE_ASSET_ID_RE.fullmatch(asset_id):
-        raise ValueError(f"Unsafe asset ID from Immich: {asset_id!r}")
-    return asset_id
 
 
 def _safe_original_file_name(name: str) -> str:
@@ -350,7 +343,7 @@ def _save_live_photo_video(
     if video is None:
         return "Live photo video not found"
     try:
-        video_id = _validate_asset_id(video.id)
+        video_id = validate_asset_id(video.id)
         extension = _safe_extension(video.original_file_name, ".mp4")
         target_path = _path_within(
             os.path.dirname(still_path),
@@ -387,7 +380,7 @@ def _convert_live_photo_video(
     if video is None:
         return None
     try:
-        video_id = _validate_asset_id(video.id)
+        video_id = validate_asset_id(video.id)
     except ValueError as e:
         logger.warning("Keeping live photo video %s: %s", video.id, e)
         return None
@@ -429,7 +422,7 @@ def _process_asset_sync(
     }
 
     try:
-        asset_id = _validate_asset_id(asset.id)
+        asset_id = validate_asset_id(asset.id)
         target_format = _safe_target_format(_get_target_format(asset, cfg))
         video_input_path = _path_within(work_dir, f"{asset_id}.video.bin")
         video_output_path = _path_within(work_dir, f"{asset_id}.video.mp4")

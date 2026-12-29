@@ -473,6 +473,35 @@ class TestThumbnail:
         assert len(assets_route._thumbnail_cache) == 2
 
     @responses.activate
+    @pytest.mark.parametrize(
+        "asset_id_path",
+        ["abc%3Fbar=1", "abc%23foo", "abc%2Fdef"],
+    )
+    async def test_invalid_asset_id_never_reaches_upstream(self, client, asset_id_path):
+        await _configure_connection(client)
+        resp = await client.get(f"/api/assets/{asset_id_path}/thumbnail")
+        assert resp.status_code in (400, 404)
+        assert len(responses.calls) == 0
+
+    @responses.activate
+    async def test_uuid_style_asset_id_is_proxied(self, client):
+        await _configure_connection(client)
+        asset_id = "a1b2c3d4-e5f6-4789-abcd-0123456789ab"
+        responses.add(
+            responses.GET,
+            f"https://immich.example.com/api/assets/{asset_id}/thumbnail",
+            body=b"fake-image-bytes",
+            content_type="image/jpeg",
+        )
+        resp = await client.get(f"/api/assets/{asset_id}/thumbnail")
+        assert resp.status_code == 200
+        assert resp.content == b"fake-image-bytes"
+        assert len(responses.calls) == 1
+        assert responses.calls[0].request.url.startswith(
+            f"https://immich.example.com/api/assets/{asset_id}/thumbnail?"
+        )
+
+    @responses.activate
     async def test_upstream_failure_returns_502(self, client):
         await _configure_connection(client)
         responses.add(

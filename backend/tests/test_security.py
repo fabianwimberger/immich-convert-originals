@@ -4,8 +4,38 @@ import pytest
 
 from app.security import (
     normalize_immich_api_base,
+    validate_asset_id,
     validate_immich_api_base,
 )
+
+
+class TestValidateAssetId:
+    @pytest.mark.parametrize(
+        "asset_id",
+        [
+            "abc?bar=1",
+            "abc#foo",
+            "abc/def",
+            "abc%2Fdef",
+            "../escape",
+            "",
+            "a b",
+        ],
+    )
+    def test_rejects_path_query_fragment_and_empty_ids(self, asset_id):
+        with pytest.raises(ValueError, match="Unsafe asset ID"):
+            validate_asset_id(asset_id)
+
+    @pytest.mark.parametrize(
+        "asset_id",
+        [
+            "a1",
+            "A1_b-2.3",
+            "a1b2c3d4-e5f6-4789-abcd-0123456789ab",
+        ],
+    )
+    def test_accepts_plain_and_uuid_style_ids(self, asset_id):
+        assert validate_asset_id(asset_id) == asset_id
 
 
 class TestValidateImmichApiBase:

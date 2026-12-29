@@ -9,13 +9,13 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import requests
 from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 
-from app.security import effective_port
+from app.security import effective_port, validate_asset_id
 
 logger = logging.getLogger(__name__)
 
@@ -469,7 +469,8 @@ class ImmichClient:
         self, asset_id: str, size: str = "thumbnail"
     ) -> tuple[bytes | None, str | None, str | None]:
         """Fetch a thumbnail image. Returns (content, content_type, error)."""
-        url = urljoin(self.api_base, f"assets/{asset_id}/thumbnail")
+        safe_id = quote(validate_asset_id(asset_id), safe="")
+        url = urljoin(self.api_base, f"assets/{safe_id}/thumbnail")
         try:
             response = self._request_with_retry("GET", url, params={"size": size})
             if response.status_code != 200:
