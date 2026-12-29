@@ -225,25 +225,24 @@ def dockerfile_image_refs() -> list[str]:
 
 
 def render_dockerfile_pins(text: str, image_digests: Mapping[str, str]) -> str:
-    """Replace every pinned base image digest in text with the supplied digests."""
+    """Replace every pinned base image digest in text with the supplied digests.
+
+    Digests for refs not pinned in text are ignored; every pinned ref needs one.
+    """
     pins = dockerfile_pins(text)
     if not pins:
         raise ValueError("Dockerfile has no pinned base images")
     missing = sorted(ref for ref in pins if ref not in image_digests)
     if missing:
         raise ValueError(f"No fresh digest for pinned image(s): {', '.join(missing)}")
-    extra = sorted(ref for ref in image_digests if ref not in pins)
-    if extra:
-        raise ValueError(f"Dockerfile does not pin image(s): {', '.join(extra)}")
-    for ref, digest in image_digests.items():
+    mapping = {ref: image_digests[ref] for ref in pins}
+    for ref, digest in mapping.items():
         validate_digest(ref, digest)
     updated = IMAGE_REF.sub(
-        lambda match: (
-            f"{match.group('ref')}@{image_digests[match.group('ref')]}"
-        ),
+        lambda match: f"{match.group('ref')}@{mapping[match.group('ref')]}",
         text,
     )
-    for ref, digest in image_digests.items():
+    for ref, digest in mapping.items():
         if f"{ref}@{digest}" not in updated:
             raise ValueError(f"Dockerfile still does not pin {ref}@{digest}")
     return updated
