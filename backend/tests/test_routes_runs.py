@@ -9,10 +9,13 @@ separately in test_run_service.py).
 import json
 from datetime import datetime
 
+import pytest
+
 from app.database import AsyncSessionLocal
 from app.models.asset_outcome import AssetOutcome
 from app.models.preview_application import PreviewApplication
 from app.models.run import Run
+from app.models.settings import Settings
 from app.security import REDACTED_API_KEY
 
 
@@ -149,6 +152,59 @@ class TestCreateRun:
             assert cfg["output_mode"] == "local"
             assert cfg["local_output_dir"] == "/data/converted"
             assert cfg["local_keep_originals"] is True
+
+    async def test_local_mode_without_override_uses_saved_output_dir(self, client):
+        await _configure_connection(client)
+        resp = await client.post(
+            "/api/runs", json={"asset_types": "IMAGE", "output_mode": "local"}
+        )
+        assert resp.status_code == 200
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import select
+
+            result = await db.execute(select(Run).where(Run.id == resp.json()["id"]))
+            cfg = json.loads(result.scalar_one().config_snapshot)
+            assert cfg["output_mode"] == "local"
+            assert cfg["local_output_dir"] == "/app/output"
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"output_mode": "ftp"},
+            {"output_mode": ""},
+            {"local_output_dir": ""},
+            {"local_output_dir": "relative/path"},
+            {"output_mode": "local", "local_output_dir": ""},
+            {"output_mode": "local", "local_output_dir": "relative/path"},
+            {"asset_types": "AUDIO"},
+            {"asset_types": "IMAGE,AUDIO"},
+            {"asset_types": ""},
+            {"convert_image_formats": "jpg,exe"},
+            {"convert_image_formats": "jpg,png,"},
+            {"video_audio_bitrate": ""},
+            {"video_audio_bitrate": "abc"},
+            {"video_audio_bitrate": "128k; rm -rf /"},
+        ],
+    )
+    async def test_invalid_run_settings_rejected(self, client, payload):
+        await _configure_connection(client)
+        resp = await client.post("/api/runs", json=payload)
+        assert resp.status_code == 422
+
+    async def test_local_mode_rejected_with_empty_legacy_dir(self, client):
+        await _configure_connection(client)
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import select
+
+            row = (
+                await db.execute(select(Settings).where(Settings.id == 1))
+            ).scalar_one()
+            row.local_output_dir = ""
+            await db.commit()
+        resp = await client.post(
+            "/api/runs", json={"output_mode": "local", "dry_run": True}
+        )
+        assert resp.status_code == 422
 
     async def test_custom_args_inherit_override_and_clear(self, client):
         await _configure_connection(client)

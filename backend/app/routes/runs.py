@@ -21,6 +21,7 @@ from app.models.schemas import (
     RunCreate,
     RunListResponse,
     RunResponse,
+    validate_effective_local_output,
 )
 from app.routes.settings import get_settings_row
 from app.security import REDACTED_API_KEY
@@ -52,6 +53,22 @@ def _pick(override: Any, default: Any) -> Any:
 
 async def _build_config_snapshot(data: RunCreate, db: AsyncSession) -> dict[str, Any]:
     settings = await get_settings_row(db)
+    try:
+        validate_effective_local_output(
+            _pick(data.output_mode, settings.output_mode),
+            _pick(data.local_output_dir, settings.local_output_dir),
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=[
+                {
+                    "type": "value_error",
+                    "loc": ["body", "local_output_dir"],
+                    "msg": f"Value error, {exc}",
+                }
+            ],
+        ) from exc
     if not settings.immich_api_base or not settings.immich_api_key:
         raise HTTPException(
             status_code=424,

@@ -208,7 +208,51 @@ test("local output directory is required only in local mode", () => {
   upload.local_output_dir = "";
   const valid = buildSettingsUpdate(saved, upload);
   assert.deepEqual(plain(valid.errors), {});
-  assert.equal(valid.payload.local_output_dir, "");
+  assert.deepEqual(plain(valid.payload), {});
+  assert.equal(valid.dirty, false);
+
+  const relative = draftFromSaved();
+  relative.output_mode = "local";
+  relative.local_output_dir = "relative/output";
+  const invalidRelative = buildSettingsUpdate(saved, relative);
+  assert.equal(
+    invalidRelative.errors.local_output_dir,
+    "Enter an absolute directory path."
+  );
+  assert.equal(invalidRelative.dirty, true);
+  assert.equal(invalidRelative.payload.output_mode, "local");
+  assert.equal(invalidRelative.payload.local_output_dir, undefined);
+
+  const absolute = draftFromSaved();
+  absolute.output_mode = "local";
+  absolute.local_output_dir = " /data/converted ";
+  const validAbsolute = buildSettingsUpdate(saved, absolute);
+  assert.deepEqual(plain(validAbsolute.errors), {});
+  assert.equal(validAbsolute.payload.output_mode, "local");
+  assert.equal(validAbsolute.payload.local_output_dir, "/data/converted");
+});
+
+test("video audio bitrate mirrors the backend safe syntax", () => {
+  for (const value of ["64k", "128k", "1M", "1.5M", "64000"]) {
+    const draft = draftFromSaved();
+    draft.video_audio_bitrate = value;
+    const result = buildSettingsUpdate(saved, draft);
+    assert.deepEqual(plain(result.errors), {}, value);
+    if (value !== saved.video_audio_bitrate) {
+      assert.equal(result.payload.video_audio_bitrate, value);
+    }
+  }
+  for (const value of ["", "abc", "64 k", "-64k", "0", "128k; rm"]) {
+    const draft = draftFromSaved();
+    draft.video_audio_bitrate = value;
+    const result = buildSettingsUpdate(saved, draft);
+    assert.equal(
+      result.errors.video_audio_bitrate,
+      "Enter a bitrate like 64k or 128k.",
+      value
+    );
+    assert.equal(result.payload.video_audio_bitrate, undefined, value);
+  }
 });
 
 test("API key is omitted when blank, replaced when typed, and cleared on request", () => {

@@ -148,7 +148,7 @@ const SETTINGS_FIELDS = {
     default: "Upload to Immich",
   },
   local_output_dir: {
-    description: "Local output directory path inside the container with year/month subfolders; mount it as a volume to reach the files.",
+    description: "Absolute local output directory path inside the container with year/month subfolders; mount it as a volume to reach the files.",
     default: "/app/output",
     example: "e.g. /app/output",
   },
@@ -382,6 +382,18 @@ function validateCustomArgs(raw) {
   return { ok: true, value };
 }
 
+/** Mirrors the backend safe ffmpeg bitrate syntax, e.g. 64k, 128k, 1M. */
+const VIDEO_AUDIO_BITRATE_RE = /^([0-9]+(?:\.[0-9]+)?)([kKmMgG]?)$/;
+
+function validateVideoAudioBitrate(raw) {
+  const value = String(raw ?? "").trim();
+  const match = value.match(VIDEO_AUDIO_BITRATE_RE);
+  if (!match || !/[1-9]/.test(match[1])) {
+    return { ok: false, error: "Enter a bitrate like 64k or 128k." };
+  }
+  return { ok: true, value };
+}
+
 /** True when a conditional target-format or target-codec field is visible for
  * the draft's selected format or codec. */
 function isSettingActiveForDraft(name, draft) {
@@ -391,6 +403,7 @@ function isSettingActiveForDraft(name, draft) {
   for (const [codec, fields] of Object.entries(SETTINGS_VIDEO_CODEC_GROUPS)) {
     if (fields.includes(name)) return draft.video_target_codec === codec;
   }
+  if (name === "local_output_dir") return draft.output_mode === "local";
   return true;
 }
 
@@ -482,16 +495,31 @@ function buildSettingsUpdate(savedSettings, draft, options = {}) {
       }
       value = result.value;
     }
-    if (
-      name === "local_output_dir" &&
-      draft.output_mode === "local" &&
-      value === ""
-    ) {
-      if (active) {
-        errors[name] = "Enter a local output directory.";
-        if (value !== String(saved[name] ?? "").trim()) dirty = true;
+    if (name === "video_audio_bitrate") {
+      const result = validateVideoAudioBitrate(value);
+      if (!result.ok) {
+        if (active) {
+          errors[name] = result.error;
+          if (value !== String(saved[name] ?? "").trim()) dirty = true;
+        }
+        continue;
       }
-      continue;
+      value = result.value;
+    }
+    if (name === "local_output_dir") {
+      let error = "";
+      if (value === "") {
+        error = "Enter a local output directory.";
+      } else if (!value.startsWith("/")) {
+        error = "Enter an absolute directory path.";
+      }
+      if (error) {
+        if (active) {
+          errors[name] = error;
+          if (value !== String(saved[name] ?? "").trim()) dirty = true;
+        }
+        continue;
+      }
     }
     const savedValue = SETTINGS_TRIM_FIELDS.has(name)
       ? String(saved[name] ?? "").trim()
