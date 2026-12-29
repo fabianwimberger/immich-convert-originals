@@ -1,10 +1,12 @@
 """Tests for startup reconciliation of interrupted runs."""
 
 import json
+from pathlib import Path
 
 import pytest
 from sqlalchemy import delete, select
 
+from app.config import settings
 from app.database import AsyncSessionLocal, init_db
 from app.models.run import Run
 from app.security import REDACTED_API_KEY
@@ -120,3 +122,36 @@ class TestScrubLegacyRunKeys:
             assert (await db.get(Run, ids["missing"])).config_snapshot == json.dumps(
                 {"video_crf": 33}
             )
+
+    async def test_vacuum_removes_old_secret_from_raw_database_files(self):
+        secret = "legacy-plaintext-secret-5f3a"
+        await init_db()
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Run))
+            await db.commit()
+            legacy = Run(
+                status="completed",
+                config_snapshot=json.dumps(
+                    {
+                        "immich_api_base": "https://immich.example.com/api",
+                        "immich_api_key": secret,
+                    }
+                ),
+            )
+            db.add(legacy)
+            await db.commit()
+            run_id = legacy.id
+
+        await scrub_legacy_run_keys()
+
+        async with AsyncSessionLocal() as db:
+            run = await db.get(Run, run_id)
+            assert json.loads(run.config_snapshot)["immich_api_key"] == (
+                REDACTED_API_KEY
+            )
+
+        needle = secret.encode()
+        for suffix in ("", "-wal", "-shm"):
+            path = Path(f"{settings.DATABASE_PATH}{suffix}")
+            if path.exists():
+                assert needle not in path.read_bytes(), path

@@ -4,9 +4,9 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
-from app.database import AsyncSessionLocal
+from app.database import AsyncSessionLocal, engine
 from app.models.run import Run
 from app.models.settings import SETTINGS_ROW_ID, Settings
 from app.security import REDACTED_API_KEY
@@ -58,6 +58,17 @@ async def scrub_legacy_run_keys() -> None:
         if changed:
             await db.commit()
             logger.info("Scrubbed legacy API keys from %d run snapshot(s)", changed)
+
+    if not changed:
+        return
+    # Rewriting rows leaves the old plaintext in SQLite free pages (and WAL
+    # frames) until the file is rebuilt. VACUUM must run outside a transaction,
+    # so use a dedicated AUTOCOMMIT connection; the checkpoint then truncates
+    # the WAL so the old bytes are gone from every database file.
+    async with engine.connect() as conn:
+        await conn.execution_options(isolation_level="AUTOCOMMIT")
+        await conn.execute(text("VACUUM"))
+        await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
 
 
 async def reconcile_interrupted_runs() -> None:
