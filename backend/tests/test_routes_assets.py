@@ -192,6 +192,81 @@ class TestListAssets:
         }
 
     @responses.activate
+    @pytest.mark.parametrize("album_id", [None, "album-1"])
+    async def test_date_filters_are_left_to_immich(self, client, album_id):
+        await _configure_connection(client)
+        items = [
+            {
+                "id": "tz-offset",
+                "originalFileName": "a.jpg",
+                "originalPath": "/p/a.jpg",
+                "originalMimeType": "image/jpeg",
+                "type": "IMAGE",
+                # Same instant as 2023-06-01T01:30:00Z, but lexically earlier
+                # than the taken_after string.
+                "fileCreatedAt": "2023-06-01T01:30:00+02:00",
+                "fileModifiedAt": "2023-01-01T00:00:00Z",
+            },
+            {
+                "id": "exif-differs",
+                "originalFileName": "b.jpg",
+                "originalPath": "/p/b.jpg",
+                "originalMimeType": "image/jpeg",
+                "type": "IMAGE",
+                # Immich used EXIF takenAt inside the range; fileCreatedAt is
+                # outside it and must not be re-filtered here.
+                "fileCreatedAt": "2023-07-02T00:00:00Z",
+                "fileModifiedAt": "2023-01-01T00:00:00Z",
+            },
+            {
+                "id": "date-only",
+                "originalFileName": "c.jpg",
+                "originalPath": "/p/c.jpg",
+                "originalMimeType": "image/jpeg",
+                "type": "IMAGE",
+                "fileCreatedAt": "2023-06-15",
+                "fileModifiedAt": "2023-01-01T00:00:00Z",
+            },
+            {
+                "id": "locked",
+                "originalFileName": "d.jpg",
+                "originalPath": "/p/d.jpg",
+                "originalMimeType": "image/jpeg",
+                "type": "IMAGE",
+                "fileCreatedAt": "2023-06-15T00:00:00Z",
+                "fileModifiedAt": "2023-01-01T00:00:00Z",
+                "visibility": "locked",
+            },
+        ]
+        responses.add(
+            responses.POST,
+            SEARCH_URL,
+            json={"assets": {"items": items, "nextCursor": None}},
+        )
+        params = {
+            "asset_type": "IMAGE",
+            "taken_after": "2023-06-01T00:00:00.000Z",
+            "taken_before": "2023-06-30T23:59:59.000Z",
+        }
+        if album_id:
+            params["album_id"] = album_id
+        resp = await client.get("/api/assets", params=params)
+        assert resp.status_code == 200
+        assert [i["id"] for i in resp.json()["items"]] == [
+            "tz-offset",
+            "exif-differs",
+            "date-only",
+        ]
+        body = json.loads(responses.calls[0].request.body)
+        assert body["filter"]["takenAt"] == {
+            "gte": "2023-06-01T00:00:00.000Z",
+            "lte": "2023-06-30T23:59:59.000Z",
+        }
+        assert body["filter"]["visibility"] == {"eq": "timeline"}
+        if album_id:
+            assert body["filter"]["albumIds"] == {"any": [album_id]}
+
+    @responses.activate
     async def test_has_more_follows_next_cursor(self, client):
         await _configure_connection(client)
         responses.add(responses.POST, SEARCH_URL, json=_page(["a1", "a2"], None))
