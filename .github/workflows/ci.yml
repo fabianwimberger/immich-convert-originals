@@ -86,6 +86,28 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
+  docs:
+    name: Docs Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+
+      - name: Install documentation dependencies
+        run: uv sync --frozen --extra docs
+
+      - name: Build documentation
+        run: uv run zensical build --clean --strict
+
   docker:
     name: Docker Build
     runs-on: ubuntu-latest
@@ -280,7 +302,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [lint, test, docker, integration, integration-release]
+    needs: [lint, test, docs, docker, integration, integration-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

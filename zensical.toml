@@ -1,0 +1,87 @@
+[project]
+site_url = "https://fabianwimberger.github.io/immich-convert-originals/"
+site_name = "Immich Library Converter"
+site_description = "Self-hosted batch conversion of Immich photos and videos to JPEG XL, HEIC, AVIF, AV1 and HEVC."
+repo_url = "https://github.com/fabianwimberger/immich-convert-originals"
+repo_name = "fabianwimberger/immich-convert-originals"
+edit_uri = "edit/main/docs/"
+docs_dir = "docs"
+site_dir = "site"
+
+nav = [
+  { "Home" = "index.md" },
+  { "Getting started" = [
+    { "Installation" = "getting-started/install.md" },
+    { "Configuration" = "getting-started/configuration.md" },
+    { "Docker image tags" = "getting-started/docker-tags.md" },
+  ] },
+  { "Guide" = [
+    { "How it works" = "guide/how-it-works.md" },
+    { "Image formats" = "guide/formats.md" },
+    { "Custom encoder arguments" = "guide/custom-arguments.md" },
+    { "Security and safety" = "guide/safety.md" },
+  ] },
+  { "Help" = [
+    { "Troubleshooting" = "help/troubleshooting.md" },
+  ] },
+  { "Project" = [
+    { "Contributing" = "project/contributing.md" },
+    { "Security" = "project/security.md" },
+    { "Licenses" = "project/licenses.md" },
+  ] },
+  { "Changelog" = "https://github.com/fabianwimberger/immich-convert-originals/blob/main/CHANGELOG.md" },
+  { "Releases" = "https://github.com/fabianwimberger/immich-convert-originals/releases" },
+  { "Source" = "https://github.com/fabianwimberger/immich-convert-originals" },
+]
+
+[project.theme]
+language = "en"
+features = [
+  "content.action.edit",
+  "content.action.view",
+  "content.code.copy",
+  "content.code.select",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.instant.prefetch",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+  "toc.follow",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/fabianwimberger/immich-convert-originals"
+
+[project.markdown_extensions]
+admonition = {}
+toc.permalink = true
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
