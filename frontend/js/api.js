@@ -16,13 +16,17 @@ function _errorMessage(body, fallback) {
 async function _handle(res, path, method) {
   if (!res.ok) {
     let detail = `${method} ${path} failed: ${res.status}`;
+    let validationErrors = null;
     try {
-      detail = _errorMessage(await res.json(), detail);
+      const body = await res.json();
+      detail = _errorMessage(body, detail);
+      if (Array.isArray(body?.detail)) validationErrors = body.detail;
     } catch (_) {
       // response body wasn't JSON; keep the generic message
     }
     const err = new Error(detail);
     err.status = res.status;
+    if (validationErrors) err.validationErrors = validationErrors;
     throw err;
   }
   return res.json();

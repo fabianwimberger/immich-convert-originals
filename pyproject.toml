@@ -26,6 +26,9 @@ dev = [
     "mypy==2.5.0",
     "types-requests==2.33.0.20261030",
 ]
+docs = [
+    "zensical==0.1.8",
+]
 
 [tool.setuptools.packages.find]
 where = ["backend"]

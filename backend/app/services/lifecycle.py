@@ -1,13 +1,15 @@
 """Startup tasks: run once when the app boots."""
 
+import json
 import logging
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
-from app.database import AsyncSessionLocal
+from app.database import AsyncSessionLocal, engine
 from app.models.run import Run
 from app.models.settings import SETTINGS_ROW_ID, Settings
+from app.security import REDACTED_API_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,54 @@ async def seed_settings() -> None:
         db.add(Settings(id=SETTINGS_ROW_ID))
         await db.commit()
         logger.info("Seeded settings with defaults")
+
+
+async def scrub_legacy_run_keys() -> None:
+    """Replace plaintext API keys in older run snapshots with the placeholder.
+
+    New snapshots only store REDACTED_API_KEY and read the real key from
+    Settings at execution time. Startup fails pending runs before the queue
+    starts, and retry/apply always write the placeholder, so rewriting old
+    rows here cannot break a resumable run.
+    """
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(select(Run))
+        changed = 0
+        for run in result.scalars().all():
+            try:
+                cfg = json.loads(run.config_snapshot or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(cfg, dict):
+                continue
+            key = cfg.get("immich_api_key")
+            if key is not None and key != REDACTED_API_KEY:
+                cfg["immich_api_key"] = REDACTED_API_KEY
+                run.config_snapshot = json.dumps(cfg)
+                changed += 1
+        if changed:
+            await db.commit()
+            logger.info("Scrubbed legacy API keys from %d run snapshot(s)", changed)
+
+    if not changed:
+        return
+    # Rewriting rows leaves the old plaintext in SQLite free pages (and WAL
+    # frames) until the file is rebuilt. VACUUM must run outside a transaction,
+    # so use a dedicated AUTOCOMMIT connection; the checkpoint then truncates
+    # the WAL so the old bytes are gone from every database file. The scrub
+    # above is already committed, so a busy/locked database here must not
+    # prevent startup; old bytes stay behind until a later vacuum.
+    try:
+        async with engine.connect() as conn:
+            await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await conn.execute(text("VACUUM"))
+            await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+    except Exception:
+        logger.warning(
+            "Legacy API keys were scrubbed, but VACUUM/checkpoint failed; "
+            "old bytes may remain in SQLite free pages or WAL frames",
+            exc_info=True,
+        )
 
 
 async def reconcile_interrupted_runs() -> None:

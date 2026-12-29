@@ -11,7 +11,9 @@ from datetime import datetime
 
 from app.database import AsyncSessionLocal
 from app.models.asset_outcome import AssetOutcome
+from app.models.preview_application import PreviewApplication
 from app.models.run import Run
+from app.security import REDACTED_API_KEY
 
 
 async def _configure_connection(client):
@@ -48,7 +50,9 @@ class TestCreateRun:
             run = result.scalar_one()
             cfg = json.loads(run.config_snapshot)
             assert cfg["immich_api_base"] == "https://immich.example.com/api/"
-            assert cfg["immich_api_key"] == "key"
+            assert cfg["immich_api_key"] == REDACTED_API_KEY
+            assert "key" not in cfg["immich_api_key"]
+            assert '"immich_api_key": "key"' not in run.config_snapshot
             assert cfg["video_crf"] == 30
             # Unset override falls back to the saved Settings default.
             assert cfg["video_preset"] == 4
@@ -400,12 +404,226 @@ class TestRetryFailed:
         resp = await client.post(f"/api/runs/{run_id}/retry-failed")
         assert resp.status_code == 400
 
+    async def test_legacy_snapshot_secret_is_scrubbed_in_new_run(self, client):
+        await _configure_connection(client)
+        created = await client.post(
+            "/api/runs", json={"asset_types": "IMAGE", "video_crf": 33}
+        )
+        run_id = created.json()["id"]
+
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="a2",
+                    filename="b.jpg",
+                    status="failed_upload",
+                    error="boom",
+                )
+            )
+            source = await db.get(Run, run_id)
+            cfg = json.loads(source.config_snapshot)
+            cfg["immich_api_key"] = "legacy-secret"
+            source.config_snapshot = json.dumps(cfg)
+            await db.commit()
+
+        resp = await client.post(f"/api/runs/{run_id}/retry-failed")
+        assert resp.status_code == 200
+        new_run_id = resp.json()["id"]
+
+        async with AsyncSessionLocal() as db:
+            new_run = await db.get(Run, new_run_id)
+            old_run = await db.get(Run, run_id)
+            new_cfg = json.loads(new_run.config_snapshot)
+            assert new_cfg["immich_api_key"] == REDACTED_API_KEY
+            assert "legacy-secret" not in new_run.config_snapshot
+            # Existing snapshot rows are left untouched.
+            assert (
+                json.loads(old_run.config_snapshot)["immich_api_key"] == "legacy-secret"
+            )
+
     async def test_missing_run_404(self, client):
         resp = await client.post("/api/runs/999999/retry-failed")
         assert resp.status_code == 404
 
+    async def test_missing_key_returns_424_without_creating_run(self, client):
+        await _configure_connection(client)
+        created = await client.post("/api/runs", json={"asset_types": "IMAGE"})
+        run_id = created.json()["id"]
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="a1",
+                    filename="a.jpg",
+                    status="failed_upload",
+                    error="boom",
+                )
+            )
+            await db.commit()
+
+        cleared = await client.put("/api/settings", json={"immich_api_key": ""})
+        assert cleared.status_code == 200
+
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import func, select
+
+            before = (
+                await db.execute(select(func.count()).select_from(Run))
+            ).scalar_one()
+
+        resp = await client.post(f"/api/runs/{run_id}/retry-failed")
+        assert resp.status_code == 424
+        assert "API key" in resp.json()["detail"]
+
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import func, select
+
+            after = (
+                await db.execute(select(func.count()).select_from(Run))
+            ).scalar_one()
+            source = await db.get(Run, run_id)
+        assert after == before
+        assert source.status == "queued"
+        assert source.error_message is None
+
+    async def test_changed_server_requires_reentered_key(self, client):
+        await _configure_connection(client)
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "http://old.example.com/api/",
+                "immich_api_key": "old-key",
+            },
+        )
+        created = await client.post("/api/runs", json={"asset_types": "IMAGE"})
+        run_id = created.json()["id"]
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="a1",
+                    filename="a.jpg",
+                    status="failed_upload",
+                )
+            )
+            await db.commit()
+
+        changed = await client.put(
+            "/api/settings",
+            json={"immich_api_base": "https://old.example.com/api/"},
+        )
+        assert changed.status_code == 200
+        assert changed.json()["immich_api_key_cleared"] is True
+
+        resp = await client.post(f"/api/runs/{run_id}/retry-failed")
+        assert resp.status_code == 424
+        assert "API key" in resp.json()["detail"]
+
+        # Matching base with a new key makes the same retry possible.
+        restored = await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "http://old.example.com/api/",
+                "immich_api_key": "new-key",
+            },
+        )
+        assert restored.status_code == 200
+        retry = await client.post(f"/api/runs/{run_id}/retry-failed")
+        assert retry.status_code == 200
+
 
 class TestApplyPreview:
+    async def _completed_dry_run(self, client, base: str, key: str) -> int:
+        await client.put(
+            "/api/settings", json={"immich_api_base": base, "immich_api_key": key}
+        )
+        created = await client.post(
+            "/api/runs", json={"asset_types": "IMAGE", "dry_run": True}
+        )
+        run_id = created.json()["id"]
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="a1",
+                    filename="a.jpg",
+                    status="dry_run_preview",
+                )
+            )
+            run = await db.get(Run, run_id)
+            run.status = "completed"
+            await db.commit()
+        return run_id
+
+    async def test_missing_key_does_not_consume_preview(self, client):
+        run_id = await self._completed_dry_run(
+            client, "https://immich.example.com/api/", "key"
+        )
+        await client.put("/api/settings", json={"immich_api_key": ""})
+
+        resp = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert resp.status_code == 424
+        assert "API key" in resp.json()["detail"]
+
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import func, select
+
+            real_runs = (
+                await db.execute(
+                    select(func.count()).select_from(Run).where(Run.dry_run.is_(False))
+                )
+            ).scalar_one()
+            applications = (
+                await db.execute(select(func.count()).select_from(PreviewApplication))
+            ).scalar_one()
+        assert real_runs == 0
+        assert applications == 0
+
+        await client.put("/api/settings", json={"immich_api_key": "key"})
+        retry = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert retry.status_code == 200
+
+    async def test_url_scheme_change_requires_key_and_keeps_preview(self, client):
+        run_id = await self._completed_dry_run(
+            client, "http://old.example.com/api/", "old-key"
+        )
+        changed = await client.put(
+            "/api/settings",
+            json={"immich_api_base": "https://old.example.com/api/"},
+        )
+        assert changed.status_code == 200
+        assert changed.json()["immich_api_key_cleared"] is True
+        assert changed.json()["immich_api_key_set"] is False
+
+        resp = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert resp.status_code == 424
+        assert "API key" in resp.json()["detail"]
+
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import func, select
+
+            applications = (
+                await db.execute(select(func.count()).select_from(PreviewApplication))
+            ).scalar_one()
+            real_runs = (
+                await db.execute(
+                    select(func.count()).select_from(Run).where(Run.dry_run.is_(False))
+                )
+            ).scalar_one()
+        assert applications == 0
+        assert real_runs == 0
+
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "http://old.example.com/api/",
+                "immich_api_key": "old-key",
+            },
+        )
+        retry = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert retry.status_code == 200
+
     async def test_creates_real_run_for_preview_assets_only(self, client):
         await _configure_connection(client)
         created = await client.post(
@@ -468,8 +686,8 @@ class TestApplyPreview:
             assert set(cfg["asset_ids"]) == {"a1", "a4"}
             assert cfg["dry_run"] is False
             assert cfg["video_crf"] == 33  # carried over from the dry run
-            # The connection secret stays in the snapshot, never the API response.
-            assert cfg["immich_api_key"] == "key"
+            # The connection secret is never in the new snapshot or the response.
+            assert cfg["immich_api_key"] == REDACTED_API_KEY
             assert "immich_api_key" not in resp.text
             assert "immich_api_base" not in resp.text
 
@@ -626,6 +844,49 @@ class TestExportFailures:
         updated_at_field = resp.text.strip().splitlines()[-1].split(",")[-1]
         assert "T" in updated_at_field, updated_at_field
         assert updated_at_field.endswith("+00:00"), updated_at_field
+
+    async def test_formula_cells_are_escaped(self, client):
+        await _configure_connection(client)
+        created = await client.post("/api/runs", json={"asset_types": "IMAGE"})
+        run_id = created.json()["id"]
+
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="=cmd|'/C calc'!A0",
+                    filename="+evil.jpg",
+                    status="failed_upload",
+                    error="@SUM(1,2)",
+                )
+            )
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="-2+3",
+                    filename="normal - name.jpg",
+                    status="failed_upload",
+                    error="  =HYPERLINK(1)",
+                )
+            )
+            await db.commit()
+
+        resp = await client.get(f"/api/runs/{run_id}/export-failures")
+        assert resp.status_code == 200
+        import csv
+        import io
+
+        rows = list(csv.reader(io.StringIO(resp.text)))
+        by_file = {row[1]: row for row in rows[1:]}
+        escaped = by_file["'+evil.jpg"]
+        assert escaped[0] == "'=cmd|'/C calc'!A0"
+        assert escaped[3] == "'@SUM(1,2)"
+        assert escaped[4].startswith("20")  # timestamp untouched
+
+        second = by_file["normal - name.jpg"]
+        assert second[0] == "'-2+3"
+        assert second[1] == "normal - name.jpg"
+        assert second[3] == "'  =HYPERLINK(1)"
 
     async def test_missing_run_404(self, client):
         resp = await client.get("/api/runs/999999/export-failures")

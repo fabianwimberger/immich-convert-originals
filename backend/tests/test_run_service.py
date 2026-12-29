@@ -11,6 +11,8 @@ from sqlalchemy import delete, select
 from app.database import AsyncSessionLocal, init_db
 from app.models.asset_outcome import AssetOutcome
 from app.models.run import Run
+from app.models.settings import SETTINGS_ROW_ID, Settings
+from app.security import REDACTED_API_KEY
 from app.services import run_service
 from app.services.immich_client import Asset
 from app.services.transcode import TranscodeResult
@@ -192,6 +194,264 @@ class TestLocalOutputPaths:
         asset = _make_asset(file_name="photo.jpg", created_at="2024-03-09T12:00:00Z")
         path = run_service._local_original_path("/out", asset)
         assert path == "/out/2024/03/originals/photo.jpg"
+
+
+class TestPathSafety:
+    @pytest.mark.parametrize(
+        "file_name",
+        [
+            "../../escape.jpg",
+            "..\\escape.jpg",
+            "sub/photo.jpg",
+            "tab\tname.jpg",
+            "photo\x00.jpg",
+        ],
+    )
+    def test_unsafe_local_filename_is_rejected_before_download(
+        self, tmp_path, file_name
+    ):
+        local_dir = tmp_path / "output"
+        asset = _make_asset(file_name=file_name)
+        client = FakeClient()
+        cfg = {
+            **BASE_CFG,
+            "output_mode": "local",
+            "local_output_dir": str(local_dir),
+            "dry_run": True,
+        }
+        result = run_service._process_asset_sync(asset, client, cfg, str(tmp_path))
+        assert result["status"] == "failed_error"
+        assert "Unsafe file name" in result["error"]
+        assert client.download_calls == 0
+        assert not (tmp_path.parent / "escape.jpg").exists()
+        assert not local_dir.exists()
+
+    def test_upload_mode_accepts_backslash_and_tab_in_filename(
+        self, tmp_path, monkeypatch
+    ):
+        # The filename is only sent as multipart metadata in upload mode; no
+        # local path is built from it, so it must not be rejected as unsafe.
+        asset = _make_asset(file_name="back\\slash\ttab.jpg")
+        client = FakeClient()
+        monkeypatch.setattr(
+            run_service,
+            "transcode",
+            lambda inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_: (
+                TranscodeResult(
+                    success=True,
+                    input_path=inp,
+                    output_path=out,
+                    input_bytes=1000,
+                    output_bytes=500,
+                    input_format="jpg",
+                )
+            ),
+        )
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
+
+        assert result["status"] == "success"
+        assert client.upload_calls == 1
+        assert client.uploaded_names == ["back\\slash\ttab.jxl"]
+
+    def test_upload_mode_ignores_path_like_filename(self, tmp_path, monkeypatch):
+        asset = _make_asset(file_name="../../escape.jpg")
+        client = FakeClient()
+        monkeypatch.setattr(
+            run_service,
+            "transcode",
+            lambda inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_: (
+                TranscodeResult(
+                    success=True,
+                    input_path=inp,
+                    output_path=out,
+                    input_bytes=1000,
+                    output_bytes=500,
+                    input_format="jpg",
+                )
+            ),
+        )
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
+
+        assert result["status"] == "success"
+        assert not (tmp_path.parent / "escape.jpg").exists()
+
+    @pytest.mark.parametrize(
+        "file_name",
+        [
+            "sub/photo.jpg",
+            "..\\escape.jpg",
+            "tab\tname.jpg",
+            "",
+            ".",
+            "..",
+            "photo\x00.jpg",
+        ],
+    )
+    def test_path_like_or_empty_filenames_rejected(self, file_name):
+        with pytest.raises(ValueError, match="Unsafe file name"):
+            run_service._safe_original_file_name(file_name)
+
+    @pytest.mark.parametrize("asset_id", ["../evil", "a/b", "..", "", "a\\b"])
+    def test_unsafe_asset_id_is_rejected(self, tmp_path, asset_id):
+        asset = _make_asset(asset_id=asset_id)
+        client = FakeClient()
+        result = run_service._process_asset_sync(
+            asset, client, {**BASE_CFG, "dry_run": True}, str(tmp_path)
+        )
+        assert result["status"] == "failed_error"
+        assert "Unsafe asset ID" in result["error"]
+        assert client.download_calls == 0
+
+    def test_unsafe_target_format_is_rejected(self, tmp_path):
+        asset = _make_asset()
+        client = FakeClient()
+        result = run_service._process_asset_sync(
+            asset,
+            client,
+            {**BASE_CFG, "dry_run": True, "image_target_format": "../../evil"},
+            str(tmp_path),
+        )
+        assert result["status"] == "failed_error"
+        assert "Unsafe target format" in result["error"]
+        assert client.download_calls == 0
+
+    def test_safe_unicode_and_space_filename_is_preserved(self, tmp_path):
+        asset = _make_asset(
+            file_name="Mein Foto (ü).jpg", created_at="2024-03-09T12:00:00Z"
+        )
+        path = run_service._local_output_path("/out", asset, "avif")
+        assert path == "/out/2024/03/Mein Foto (ü).avif"
+
+    def test_local_output_follows_symlinked_year_month_folder(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        (local_dir / "2023").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (local_dir / "2023" / "06").symlink_to(outside)
+        asset = _make_asset(file_name="photo.jpg", created_at="2023-06-15T00:00:00Z")
+        client = FakeClient()
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(b"converted")
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(work_dir))
+
+        assert result["status"] == "saved_local"
+        assert client.download_calls == 1
+        assert (outside / "photo.jxl").read_bytes() == b"converted"
+
+    def test_path_within_rejects_parent_traversal(self, tmp_path):
+        with pytest.raises(ValueError, match="Unsafe path"):
+            run_service._path_within(str(tmp_path / "output"), "..", "escape.jpg")
+
+    def test_assert_within_rejects_absolute_path_and_base_itself(self, tmp_path):
+        base = tmp_path / "output"
+        with pytest.raises(ValueError, match="Unsafe path"):
+            run_service._assert_within(str(base), "/etc/passwd")
+        with pytest.raises(ValueError, match="Unsafe path"):
+            run_service._assert_within(str(base), str(base))
+
+    def test_unsafe_live_photo_video_name_does_not_write_outside(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        asset = _make_asset(
+            file_name="photo.jpg",
+            created_at="2023-06-15T00:00:00Z",
+            live_photo_video_id="video-1",
+        )
+        video = _make_asset("video-1", file_name="../../escape.MOV", asset_type="VIDEO")
+        client = FakeClient(by_id={"video-1": video})
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(b"converted")
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(work_dir))
+
+        # The video's original name is never used as a path; only its safe
+        # extension is borrowed for the file next to the still.
+        assert result["status"] == "saved_local"
+        assert (local_dir / "2023" / "06" / "photo.MOV").exists()
+        assert not (local_dir / "2023" / "escape.MOV").exists()
+        assert not (local_dir.parent / "escape.MOV").exists()
+
+    def test_live_photo_video_unsafe_extension_falls_back_to_mp4(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        asset = _make_asset(
+            file_name="photo.jpg",
+            created_at="2023-06-15T00:00:00Z",
+            live_photo_video_id="video-1",
+        )
+        video = _make_asset("video-1", file_name="clip.weird ext", asset_type="VIDEO")
+        client = FakeClient(by_id={"video-1": video})
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(b"converted")
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(work_dir))
+
+        assert result["status"] == "saved_local"
+        assert (local_dir / "2023" / "06" / "photo.mp4").exists()
+        assert (local_dir / "2023" / "06" / "photo.jxl").exists()
 
 
 class TestProcessAssetSyncImages:
@@ -1562,11 +1822,24 @@ class FakeClientFactory:
 
 @pytest.mark.asyncio
 class TestExecuteRun:
+    async def _configure_settings(
+        self, base: str = "https://example.com/api/", key: str = "key"
+    ) -> None:
+        async with AsyncSessionLocal() as db:
+            row = await db.get(Settings, SETTINGS_ROW_ID)
+            if row is None:
+                row = Settings(id=SETTINGS_ROW_ID)
+                db.add(row)
+            row.immich_api_base = base
+            row.immich_api_key = key
+            await db.commit()
+
     async def test_happy_path_updates_counters_and_outcomes(
         self, tmp_path, monkeypatch
     ):
         monkeypatch.setenv("TEMP_DIR", str(tmp_path))
         await init_db()
+        await self._configure_settings()
         async with AsyncSessionLocal() as db:
             await db.execute(delete(AssetOutcome))
             await db.commit()
@@ -1594,7 +1867,7 @@ class TestExecuteRun:
         cfg = {
             **BASE_CFG,
             "immich_api_base": "https://example.com/api/",
-            "immich_api_key": "key",
+            "immich_api_key": REDACTED_API_KEY,
             "asset_ids": None,
             "asset_types": "IMAGE",
             "album_id": None,
@@ -1639,6 +1912,7 @@ class TestExecuteRun:
         assets still using it)."""
         monkeypatch.setenv("TEMP_DIR", str(tmp_path))
         await init_db()
+        await self._configure_settings()
         async with AsyncSessionLocal() as db:
             await db.execute(delete(AssetOutcome))
             await db.commit()
@@ -1668,7 +1942,7 @@ class TestExecuteRun:
         cfg = {
             **BASE_CFG,
             "immich_api_base": "https://example.com/api/",
-            "immich_api_key": "key",
+            "immich_api_key": REDACTED_API_KEY,
             "asset_ids": None,
             "asset_types": "IMAGE",
             "album_id": None,
@@ -1712,6 +1986,7 @@ class TestExecuteRun:
         read, so every cancelled run silently reported "completed" instead."""
         monkeypatch.setenv("TEMP_DIR", str(tmp_path))
         await init_db()
+        await self._configure_settings()
         async with AsyncSessionLocal() as db:
             await db.execute(delete(AssetOutcome))
             await db.commit()
@@ -1744,7 +2019,7 @@ class TestExecuteRun:
         cfg = {
             **BASE_CFG,
             "immich_api_base": "https://example.com/api/",
-            "immich_api_key": "key",
+            "immich_api_key": REDACTED_API_KEY,
             "asset_ids": None,
             "asset_types": "IMAGE",
             "album_id": None,
@@ -1779,3 +2054,87 @@ class TestExecuteRun:
         assert refreshed.status == "cancelled"
         assert refreshed.processed_count == 1
         assert {o.asset_id for o in outcomes} == {"cancel-a1"}
+
+
+@pytest.mark.asyncio
+class TestCredentialResolution:
+    async def _set_settings(self, base: str, key: str) -> None:
+        await init_db()
+        async with AsyncSessionLocal() as db:
+            row = await db.get(Settings, SETTINGS_ROW_ID)
+            if row is None:
+                row = Settings(id=SETTINGS_ROW_ID)
+                db.add(row)
+            row.immich_api_base = base
+            row.immich_api_key = key
+            await db.commit()
+
+    async def test_placeholder_reads_key_from_settings(self):
+        await self._set_settings("https://immich.example.com/api/", "fresh-key")
+        assert (
+            await run_service._resolve_api_key(
+                {
+                    "immich_api_base": "https://immich.example.com/api/",
+                    "immich_api_key": REDACTED_API_KEY,
+                }
+            )
+            == "fresh-key"
+        )
+
+    async def test_placeholder_not_reused_after_server_changes(self):
+        await self._set_settings("https://new.example.com/api/", "new-key")
+        assert (
+            await run_service._resolve_api_key(
+                {
+                    "immich_api_base": "https://old.example.com/api/",
+                    "immich_api_key": REDACTED_API_KEY,
+                }
+            )
+            == ""
+        )
+
+    async def test_snapshot_key_is_never_used(self):
+        await self._set_settings("https://immich.example.com/api/", "fresh-key")
+        assert (
+            await run_service._resolve_api_key(
+                {
+                    "immich_api_base": "https://immich.example.com/api/",
+                    "immich_api_key": "legacy-key",
+                }
+            )
+            == "fresh-key"
+        )
+        await self._set_settings("https://new.example.com/api/", "new-key")
+        assert (
+            await run_service._resolve_api_key(
+                {
+                    "immich_api_base": "https://old.example.com/api/",
+                    "immich_api_key": "legacy-key",
+                }
+            )
+            == ""
+        )
+
+    async def test_run_with_unresolvable_key_fails_cleanly(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TEMP_DIR", str(tmp_path))
+        await self._set_settings("https://new.example.com/api/", "new-key")
+        await init_db()
+        cfg = {
+            **BASE_CFG,
+            "immich_api_base": "https://old.example.com/api/",
+            "immich_api_key": REDACTED_API_KEY,
+        }
+        async with AsyncSessionLocal() as db:
+            run = Run(status="queued", config_snapshot=json.dumps(cfg))
+            db.add(run)
+            await db.commit()
+            await db.refresh(run)
+            run_id = run.id
+
+        await run_service.execute_run(run_id)
+
+        async with AsyncSessionLocal() as db:
+            refreshed = await db.get(Run, run_id)
+        assert refreshed.status == "failed"
+        assert refreshed.error_message is not None
+        assert "API key" in refreshed.error_message

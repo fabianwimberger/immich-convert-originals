@@ -23,10 +23,27 @@ from app.models.schemas import (
     RunResponse,
 )
 from app.routes.settings import get_settings_row
+from app.security import REDACTED_API_KEY
 from app.services import run_service
 from app.services.run_queue import run_queue
 
 router = APIRouter()
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe_cell(value: Any) -> str:
+    """Prefix spreadsheet formula triggers with an apostrophe so exported
+    failures cannot execute as formulas when opened in Excel/LibreOffice."""
+    if value is None:
+        return ""
+    text = str(value)
+    stripped = text.lstrip()
+    if text[:1] in _CSV_FORMULA_PREFIXES or (
+        stripped and stripped[0] in ("=", "+", "-", "@")
+    ):
+        return "'" + text
+    return text
 
 
 def _pick(override: Any, default: Any) -> Any:
@@ -43,7 +60,9 @@ async def _build_config_snapshot(data: RunCreate, db: AsyncSession) -> dict[str,
 
     return {
         "immich_api_base": settings.immich_api_base,
-        "immich_api_key": settings.immich_api_key,
+        # The real key stays in Settings and is resolved when the run executes;
+        # run history must not retain the credential.
+        "immich_api_key": REDACTED_API_KEY,
         "immich_allow_insecure_ssl": settings.immich_allow_insecure_ssl,
         "asset_ids": data.asset_ids,
         "asset_types": _pick(data.asset_types, settings.asset_types),
@@ -230,7 +249,21 @@ async def retry_failed(run_id: int, db: AsyncSession = Depends(get_db)):
         )
 
     cfg = json.loads(source_run.config_snapshot)
+    settings_row = await get_settings_row(db)
+    if not run_service.resolve_api_key(cfg, settings_row):
+        # Check before creating the new run: a missing key (for example after
+        # changing the server URL) would only fail when the worker picks it up.
+        raise HTTPException(
+            status_code=424,
+            detail=(
+                "Immich API key is not configured for this run's server; "
+                "set that API base URL and enter its API key on the Settings "
+                "page, or start a new run"
+            ),
+        )
+
     cfg["asset_ids"] = failed_ids
+    cfg["immich_api_key"] = REDACTED_API_KEY
 
     run = Run(status="queued", config_snapshot=json.dumps(cfg), dry_run=cfg["dry_run"])
     db.add(run)
@@ -282,8 +315,23 @@ async def apply_preview(run_id: int, db: AsyncSession = Depends(get_db)):
         raise HTTPException(
             status_code=500, detail="Dry run configuration is unreadable"
         )
+    settings_row = await get_settings_row(db)
+    if not run_service.resolve_api_key(cfg, settings_row):
+        # Check before creating the run or the PreviewApplication row: a
+        # missing key (for example after changing the server URL) must not
+        # consume the preview.
+        raise HTTPException(
+            status_code=424,
+            detail=(
+                "Immich API key is not configured for this dry run's server; "
+                "set that API base URL and enter its API key on the Settings "
+                "page, or start a new dry run"
+            ),
+        )
+
     cfg["dry_run"] = False
     cfg["asset_ids"] = preview_ids
+    cfg["immich_api_key"] = REDACTED_API_KEY
 
     run = Run(status="queued", config_snapshot=json.dumps(cfg), dry_run=False)
     db.add(run)
@@ -322,7 +370,13 @@ async def export_failures(run_id: int, db: AsyncSession = Depends(get_db)):
     writer.writerow(["asset_id", "filename", "status", "error", "updated_at"])
     for o in outcomes:
         writer.writerow(
-            [o.asset_id, o.filename, o.status, o.error, o.updated_at.isoformat()]
+            [
+                _csv_safe_cell(o.asset_id),
+                _csv_safe_cell(o.filename),
+                _csv_safe_cell(o.status),
+                _csv_safe_cell(o.error),
+                _csv_safe_cell(o.updated_at.isoformat()),
+            ]
         )
     buffer.seek(0)
 

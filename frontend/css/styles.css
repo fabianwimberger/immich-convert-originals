@@ -673,31 +673,362 @@ body {
 
 /* ---------- Settings ---------- */
 
-.settings-grid {
-  /* Columns stack on their own, so a short card leaves no hole beside a tall
-   * one, and they wrap from three to two to one as the window narrows. */
-  display: flex;
-  flex-wrap: wrap;
+.settings {
+  display: grid;
   gap: var(--s-4);
-  align-items: flex-start;
+  max-width: 68rem;
+  min-width: 0;
 }
 
-.settings-col {
+.settings-tabs {
+  position: relative;
+  min-width: 0;
+}
+
+.settings-tabs::before,
+.settings-tabs::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  z-index: 1;
+  width: 2rem;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
+}
+
+.settings-tabs::before {
+  left: 1px;
+  border-radius: calc(var(--r-control) + 1px) 0 0 calc(var(--r-control) + 1px);
+  background: linear-gradient(to left, transparent, var(--sunk));
+}
+
+.settings-tabs::after {
+  right: 1px;
+  border-radius: 0 calc(var(--r-control) + 1px) calc(var(--r-control) + 1px) 0;
+  background: linear-gradient(to right, transparent, var(--sunk));
+}
+
+.settings-tabs.can-scroll-left::before,
+.settings-tabs.can-scroll-right::after {
+  opacity: 1;
+}
+
+.settings-tabs .seg {
   display: flex;
-  flex: 1 1 20rem;
-  flex-direction: column;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.settings-tabs .seg::-webkit-scrollbar {
+  height: 5px;
+}
+
+.settings-tabs .seg::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+
+.settings-tabs .seg::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.settings-tabs .seg button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.settings-form {
+  display: grid;
   gap: var(--s-4);
   min-width: 0;
 }
 
-.settings-grid .panel {
+.settings-form > .panel {
   margin-top: 0;
+}
+
+.settings-savebar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 3rem;
+  padding: 0 var(--s-3);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-panel);
+}
+
+.settings-savebar.is-dirty {
+  background: var(--surface);
+  border-color: var(--line-strong);
+  box-shadow: 0 2px 8px rgb(18 21 19 / 0.08);
+}
+
+.settings-savebar .btn {
+  flex: 0 0 auto;
+  min-height: 2.25rem;
+  padding-inline: var(--s-3);
+  font-size: var(--fs-14);
+}
+
+.settings-savebar:not(.is-dirty) .btn {
+  display: none;
+}
+
+.settings-savebar #settings-status {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings .panel {
+  min-width: 0;
+}
+
+.settings .form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--s-4) var(--s-6);
+  align-items: start;
+}
+
+.settings .form > * {
+  min-width: 0;
+}
+
+.settings-stack {
+  display: grid;
+  gap: var(--s-4);
+  align-content: start;
+}
+
+.settings-span {
+  grid-column: 1 / -1;
+}
+
+.settings .actions {
+  margin-top: 0;
+}
+
+.settings .status:empty {
+  display: none;
+}
+
+.settings .input,
+.settings .select {
+  max-width: 100%;
+}
+
+.settings .input[type="number"] {
+  max-width: 7.5rem;
+}
+
+.field__labelrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-3);
+  width: 100%;
+}
+
+.field__default {
+  font-size: var(--fs-12);
+  color: var(--ink-faint);
+  font-weight: 400;
+}
+
+.field__error {
+  max-width: none;
+  font-size: var(--fs-14);
+  font-weight: 550;
+  color: var(--fail);
+}
+
+.field__notice {
+  max-width: none;
+  font-size: var(--fs-14);
+  color: var(--warn);
+}
+
+.field__example {
+  color: var(--ink-faint);
+}
+
+.field__link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.field__link:hover {
+  color: var(--ink);
+}
+
+.settings .field__hint,
+.settings .field__notice,
+.settings .field__error {
+  max-width: 46rem;
+}
+
+.input[aria-invalid="true"],
+.select[aria-invalid="true"] {
+  border-color: var(--fail);
+}
+
+.setting-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5.5rem;
+  gap: var(--s-3);
+  align-items: start;
+  max-width: none;
+}
+
+.setting-range__control {
+  display: grid;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+.setting-range__ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-faint);
+  font-size: var(--fs-12);
+  line-height: 1;
+}
+
+.settings .setting-range .input {
+  max-width: none;
+}
+
+.settings .check {
+  min-height: 0;
+  align-items: flex-start;
+  padding-block: 0.1rem;
+  line-height: 1.45;
+}
+
+.settings .check input {
+  margin-top: 0.15rem;
+}
+
+.settings .checkbox-group .check {
+  min-height: 2rem;
+  align-items: center;
+  padding-block: 0;
+}
+
+.settings .checkbox-group .check input {
+  margin-top: 0;
+}
+
+.settings .field > .check {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: none;
+  align-items: flex-start;
+  gap: var(--s-1) var(--s-2);
+}
+
+.settings .field > .check .field__default,
+.fieldset__actions .field__default {
+  margin-left: auto;
+  padding-left: var(--s-3);
+  text-align: right;
+}
+
+.fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.fieldset > legend {
+  padding: 0;
+  margin-bottom: var(--s-3);
+}
+
+.fieldset__body {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.fieldset__actions {
+  width: 100%;
+  gap: var(--s-1) var(--s-2);
 }
 
 .checkbox-group {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-2) var(--s-4);
+  gap: var(--s-1) var(--s-4);
+}
+
+.check-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--s-4) var(--s-6);
+  align-items: start;
+}
+
+.settings-advanced {
+  grid-column: 1 / -1;
+  padding: var(--s-3) var(--s-4);
+  background: var(--sunk);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+}
+
+.settings-advanced > summary {
+  font-weight: 550;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.settings-advanced > summary:hover {
+  color: var(--accent);
+}
+
+.settings-advanced[open] > summary {
+  margin-bottom: var(--s-3);
+}
+
+.settings-advanced .form {
+  gap: var(--s-4) var(--s-6);
+}
+
+.settings-advanced .format-advanced-fields:not([hidden]),
+.settings-advanced .codec-advanced-fields:not([hidden]) {
+  display: contents;
+}
+
+.settings .field,
+.settings fieldset {
+  scroll-margin-top: 5rem;
+  scroll-margin-bottom: var(--s-4);
 }
 
 /* ---------- Phones ---------- */
@@ -707,9 +1038,6 @@ body {
     grid-template-columns: minmax(0, 1fr) 18rem;
   }
 
-  .settings-col {
-    flex-basis: 100%;
-  }
 }
 
 @media (max-width: 47.99rem) {
@@ -807,6 +1135,25 @@ body {
     padding: var(--s-2) var(--s-2);
     font-size: var(--fs-12);
     white-space: nowrap;
+  }
+
+  .settings-tabs .seg {
+    display: flex;
+    width: 100%;
+    padding-bottom: 0.4rem;
+  }
+
+  .settings-tabs .seg button {
+    flex: 0 0 auto;
+  }
+
+  .settings-savebar {
+    gap: var(--s-2);
+    padding-inline: var(--s-2);
+  }
+
+  .settings-savebar .btn {
+    flex: 0 0 auto;
   }
 
   .side {

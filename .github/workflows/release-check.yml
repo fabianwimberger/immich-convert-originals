@@ -41,7 +41,7 @@ jobs:
 
     steps:
       - name: Checkout main
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           persist-credentials: false
@@ -61,16 +61,66 @@ jobs:
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Resolve fresh base images
+        id: base
+        run: |
+          mkdir -p "$RUNNER_TEMP/scan"
+          refs_file="$RUNNER_TEMP/scan/base-refs.txt"
+          pairs_file="$RUNNER_TEMP/scan/base-images.txt"
+          python3 - <<'PY' > "$refs_file"
+          import sys
+          sys.path.insert(0, "scripts")
+          import release_check
+          print("\n".join(release_check.dockerfile_image_refs()))
+          PY
+          mapfile -t refs < "$refs_file"
+          if [[ ${#refs[@]} -eq 0 ]]; then
+            echo "Dockerfile has no pinned base images" >&2
+            exit 1
+          fi
+          : > "$pairs_file"
+          for ref in "${refs[@]}"; do
+            digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Unexpected base image digest for $ref: $digest" >&2
+              exit 1
+            fi
+            printf '%s=%s\n' "$ref" "$digest" >> "$pairs_file"
+          done
+          # The production Dockerfile pins digests, so a literal rebuild would
+          # only see base updates when Dependabot bumps them. Build from the
+          # digests currently behind the tags instead, and let the release PR
+          # commit the same pins.
+          python3 - "$pairs_file" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import release_check
+          pairs = [
+              line.split("=", 1)
+              for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+              if line
+          ]
+          release_check.write_dockerfile_fresh(pairs, Path("Dockerfile.fresh"))
+          PY
+          {
+            echo "image_digests<<EOF"
+            cat "$pairs_file"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build main
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
+          file: Dockerfile.fresh
           platforms: linux/amd64
           tags: release-check:main
           outputs: type=docker,dest=${{ runner.temp }}/scan/rebuilt.tar
-          # Fresh base image and Alpine packages, the same as a tag build.
+          # Fresh base image digests (behind the current tags) and Alpine
+          # packages, so base fixes show up in the weekly scan.
           pull: true
           no-cache: true
 
@@ -105,12 +155,20 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
           IMAGE: ${{ steps.release.outputs.image }}
           TRIVY_VERSION: ${{ steps.trivy.outputs.version }}
+          PAIRS_FILE: ${{ runner.temp }}/scan/base-images.txt
         run: |
-          printf 'tag=%s\nimage=%s\nscanner=Trivy %s\n' \
-            "$TAG" "$IMAGE" "$TRIVY_VERSION" > "$RUNNER_TEMP/scan/meta.txt"
+          {
+            printf 'tag=%s\nimage=%s\nscanner=Trivy %s\n' \
+              "$TAG" "$IMAGE" "$TRIVY_VERSION"
+            while IFS= read -r pair; do
+              if [[ -n "$pair" ]]; then
+                printf 'image_digest=%s\n' "$pair"
+              fi
+            done < "$PAIRS_FILE"
+          } > "$RUNNER_TEMP/scan/meta.txt"
 
       - name: Upload scan report
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-scan
           path: ${{ runner.temp }}/scan
@@ -129,7 +187,7 @@ jobs:
 
     steps:
       - name: Checkout main
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           fetch-depth: 0
@@ -138,7 +196,7 @@ jobs:
           persist-credentials: false
 
       - name: Download scan report
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-scan
           path: ${{ runner.temp }}/scan
@@ -153,6 +211,15 @@ jobs:
             echo "Unexpected release tag: $TAG" >&2
             exit 1
           fi
+          mapfile -t IMAGE_DIGESTS < <(sed -n 's/^image_digest=//p' "$RUNNER_TEMP/scan/meta.txt")
+          if [[ ${#IMAGE_DIGESTS[@]} -eq 0 ]]; then
+            echo "No base image digests in scan metadata" >&2
+            exit 1
+          fi
+          digest_args=()
+          for pair in "${IMAGE_DIGESTS[@]}"; do
+            digest_args+=(--image-digest "$pair")
+          done
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
           git log --oneline --no-decorate "$TAG..HEAD" > "$RUNNER_TEMP/commits.txt"
@@ -163,6 +230,7 @@ jobs:
             --image "$IMAGE" \
             --scanner "$SCANNER" \
             --commits "$RUNNER_TEMP/commits.txt" \
+            "${digest_args[@]}" \
             --body "$RUNNER_TEMP/pr-body.md" | tee -a "$GITHUB_OUTPUT"
 
       - name: Summary
