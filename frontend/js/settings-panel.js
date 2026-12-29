@@ -26,7 +26,12 @@ function rangeSettingField({ name, label, id, value }) {
         ${fieldDefault(name)}
       </div>
       <div class="setting-range">
-        <input type="range" class="setting-range__slider" id="${id}-range" data-range-for="${name}" min="${slider.min}" max="${slider.max}" step="${slider.step}" value="${escapeHtml(value)}" aria-label="${label} slider" aria-describedby="hint-${name} error-${name}" />
+        <div class="setting-range__control">
+          <input type="range" class="setting-range__slider" id="${id}-range" data-range-for="${name}" min="${slider.min}" max="${slider.max}" step="${slider.step}" value="${escapeHtml(value)}" aria-label="${label} slider" aria-describedby="hint-${name} error-${name}" />
+          <div class="setting-range__ends" aria-hidden="true">
+            <span>${slider.min}</span><span>${slider.max}</span>
+          </div>
+        </div>
         <input id="${id}" class="input" type="number" data-setting="${name}" min="${bounds.min}"${maxAttr} step="${bounds.step}" value="${escapeHtml(value)}" aria-describedby="hint-${name} error-${name}" />
       </div>
       ${fieldHint(name)}
@@ -64,12 +69,14 @@ class SettingsPanel {
       e.preventDefault();
       e.returnValue = "";
     };
+    this._onResize = () => this.updateTabScrollHints();
   }
 
   async init() {
     await this.load();
     this.render();
     window.addEventListener("beforeunload", this._beforeUnload);
+    window.addEventListener("resize", this._onResize);
   }
 
   async load() {
@@ -78,6 +85,7 @@ class SettingsPanel {
 
   render() {
     const s = this.settings;
+    const assetTypesKey = formatListKey(s.asset_types);
     this.root.innerHTML = `
       <div class="settings">
         <div class="settings-tabs">
@@ -152,9 +160,9 @@ class SettingsPanel {
                   ${fieldDefault("asset_types")}
                 </div>
                 <select id="set-asset-types" class="select" data-setting="asset_types" aria-describedby="hint-asset_types error-asset_types">
-                  <option value="IMAGE,VIDEO" ${s.asset_types === "IMAGE,VIDEO" ? "selected" : ""}>Images and videos</option>
-                  <option value="IMAGE" ${s.asset_types === "IMAGE" ? "selected" : ""}>Images only</option>
-                  <option value="VIDEO" ${s.asset_types === "VIDEO" ? "selected" : ""}>Videos only</option>
+                  <option value="IMAGE,VIDEO" ${assetTypesKey === "IMAGE,VIDEO" ? "selected" : ""}>Images and videos</option>
+                  <option value="IMAGE" ${assetTypesKey === "IMAGE" ? "selected" : ""}>Images only</option>
+                  <option value="VIDEO" ${assetTypesKey === "VIDEO" ? "selected" : ""}>Videos only</option>
                 </select>
                 ${fieldHint("asset_types")}
                 ${fieldError("asset_types")}
@@ -189,7 +197,7 @@ class SettingsPanel {
                 </div>
               </fieldset>
 
-              <fieldset class="fieldset" data-field="convert_video_codecs" aria-describedby="hint-convert_video_codecs video-codec-warning error-convert_video_codecs">
+              <fieldset class="fieldset" data-field="convert_video_codecs" aria-describedby="hint-convert_video_codecs error-convert_video_codecs">
                 <legend class="label">Source video codecs to convert</legend>
                 <div class="fieldset__body">
                   <div class="cluster fieldset__actions">
@@ -200,7 +208,6 @@ class SettingsPanel {
                   <div class="checkbox-group" id="set-convert-video-codecs">
                     ${renderVideoCodecCheckboxes("set-vcodec", s.convert_video_codecs, s.video_target_codec)}
                   </div>
-                  <p id="video-codec-warning" class="field__notice" hidden>AV1 to HEVC usually produces larger files; consider unchecking AV1.</p>
                   ${fieldHint("convert_video_codecs")}
                   ${fieldError("convert_video_codecs")}
                 </div>
@@ -230,7 +237,7 @@ class SettingsPanel {
               </div>
 
               <div class="format-fields" data-format-group="jxl" ${s.image_target_format === "jxl" ? "" : "hidden"}>
-                ${rangeSettingField({ name: "image_distance", label: numericRangeLabel("image_distance", "Distance"), id: "set-image-distance", value: s.image_distance })}
+                ${rangeSettingField({ name: "image_distance", label: "Distance", id: "set-image-distance", value: s.image_distance })}
               </div>
               <div class="format-fields" data-format-group="heic" ${s.image_target_format === "heic" ? "" : "hidden"}>
                 ${rangeSettingField({ name: "image_quality_heic", label: numericRangeLabel("image_quality_heic", "Quality"), id: "set-image-quality-heic", value: s.image_quality_heic })}
@@ -288,11 +295,12 @@ class SettingsPanel {
                   <label class="label" for="set-video-target-codec">Target codec</label>
                   ${fieldDefault("video_target_codec")}
                 </div>
-                <select id="set-video-target-codec" class="select" data-setting="video_target_codec" aria-describedby="hint-video_target_codec error-video_target_codec">
+                <select id="set-video-target-codec" class="select" data-setting="video_target_codec" aria-describedby="hint-video_target_codec video-codec-warning error-video_target_codec">
                   <option value="av1" ${s.video_target_codec === "av1" ? "selected" : ""}>AV1</option>
                   <option value="hevc" ${s.video_target_codec === "hevc" ? "selected" : ""}>HEVC (H.265)</option>
                 </select>
                 ${fieldHint("video_target_codec")}
+                <p id="video-codec-warning" class="field__notice" hidden>AV1 to HEVC usually produces larger files; consider unchecking AV1.</p>
                 ${fieldError("video_target_codec")}
               </div>
 
@@ -440,6 +448,10 @@ class SettingsPanel {
     this.root.querySelectorAll("[data-settings-tab]").forEach((btn) => {
       btn.addEventListener("click", () => this.selectTab(btn.dataset.settingsTab));
     });
+    const tabsSeg = this.root.querySelector(".settings-tabs .seg");
+    if (tabsSeg) {
+      tabsSeg.addEventListener("scroll", () => this.updateTabScrollHints());
+    }
     this.root.querySelectorAll("[data-check-group]").forEach((btn) => {
       btn.addEventListener("click", () => this.setGroupAll(btn.dataset.checkGroup, btn.dataset.checkAll === "true"));
     });
@@ -461,12 +473,28 @@ class SettingsPanel {
 
   selectTab(name) {
     this.activeTab = name;
+    let activeButton = null;
     this.root.querySelectorAll("[data-settings-tab]").forEach((btn) => {
-      btn.setAttribute("aria-pressed", btn.dataset.settingsTab === name ? "true" : "false");
+      const on = btn.dataset.settingsTab === name;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      if (on) activeButton = btn;
     });
     this.root.querySelectorAll("[data-settings-panel]").forEach((panel) => {
       panel.hidden = panel.dataset.settingsPanel !== name;
     });
+    if (activeButton && typeof activeButton.scrollIntoView === "function") {
+      activeButton.scrollIntoView({ block: "nearest", inline: "center" });
+    }
+    this.updateTabScrollHints();
+  }
+
+  updateTabScrollHints() {
+    const tabs = this.root.querySelector(".settings-tabs");
+    const seg = this.root.querySelector(".settings-tabs .seg");
+    if (!tabs || !seg) return;
+    const maxScroll = seg.scrollWidth - seg.clientWidth;
+    tabs.classList.toggle("can-scroll-left", seg.scrollLeft > 1);
+    tabs.classList.toggle("can-scroll-right", maxScroll > 1 && seg.scrollLeft < maxScroll - 1);
   }
 
   fieldEl(name) {
@@ -506,10 +534,7 @@ class SettingsPanel {
     range.step = String(slider.step);
     const raw = number.value.trim();
     const value = Number(raw);
-    const max = slider.max ?? bounds.max;
-    range.max = String(
-      raw !== "" && Number.isFinite(value) && value > max ? value : max
-    );
+    range.max = String(slider.max ?? bounds.max);
     if (raw !== "" && Number.isFinite(value)) range.value = String(value);
   }
 
@@ -626,12 +651,14 @@ class SettingsPanel {
       btn.textContent = "Clear API key";
       btn.disabled = true;
     }
-    state.textContent = apiKeyStateText({
+    const stateText = apiKeyStateText({
       savedSet,
       typed,
       clearKey: this.clearApiKey,
       baseChanged,
     });
+    state.textContent = stateText;
+    state.hidden = !stateText;
   }
 
   onClearApiKey() {
@@ -670,6 +697,8 @@ class SettingsPanel {
     const discardBtn = this.root.querySelector("#btn-discard-settings");
     saveBtn.disabled = !result.dirty || this.saving;
     discardBtn.disabled = !result.dirty || this.saving;
+    const saveBar = this.root.querySelector(".settings-savebar");
+    if (saveBar) saveBar.classList.toggle("is-dirty", this.isDirty);
   }
 
   setStatusForDirty(result) {
@@ -732,7 +761,10 @@ class SettingsPanel {
       el.value = String(s[name]);
     }
     for (const name of SETTINGS_STRING_FIELDS) {
-      this.fieldEl(name).value = String(s[name] ?? "");
+      this.fieldEl(name).value =
+        name === "asset_types"
+          ? assetTypesOptionValue(s[name])
+          : String(s[name] ?? "");
     }
     for (const name of SETTINGS_BOOLEAN_FIELDS) {
       this.fieldEl(name).checked = !!s[name];

@@ -681,7 +681,38 @@ body {
 }
 
 .settings-tabs {
+  position: relative;
   min-width: 0;
+}
+
+.settings-tabs::before,
+.settings-tabs::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  z-index: 1;
+  width: 2rem;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
+}
+
+.settings-tabs::before {
+  left: 1px;
+  border-radius: calc(var(--r-control) + 1px) 0 0 calc(var(--r-control) + 1px);
+  background: linear-gradient(to left, transparent, var(--sunk));
+}
+
+.settings-tabs::after {
+  right: 1px;
+  border-radius: 0 calc(var(--r-control) + 1px) calc(var(--r-control) + 1px) 0;
+  background: linear-gradient(to right, transparent, var(--sunk));
+}
+
+.settings-tabs.can-scroll-left::before,
+.settings-tabs.can-scroll-right::after {
+  opacity: 1;
 }
 
 .settings-tabs .seg {
@@ -690,6 +721,22 @@ body {
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.settings-tabs .seg::-webkit-scrollbar {
+  height: 5px;
+}
+
+.settings-tabs .seg::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+
+.settings-tabs .seg::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .settings-tabs .seg button {
@@ -715,11 +762,25 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-3);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-panel);
+}
+
+.settings-savebar.is-dirty {
   padding: var(--s-3) var(--s-4);
   background: var(--surface);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-panel);
   box-shadow: 0 2px 8px rgb(18 21 19 / 0.08);
+}
+
+.settings-savebar:not(.is-dirty) .btn {
+  display: none;
+}
+
+.settings-savebar:not(.is-dirty) {
+  padding-inline: var(--s-1);
 }
 
 .settings .panel {
@@ -811,8 +872,22 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 5.5rem;
   gap: var(--s-3);
-  align-items: center;
+  align-items: start;
   max-width: none;
+}
+
+.setting-range__control {
+  display: grid;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+.setting-range__ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-faint);
+  font-size: var(--fs-12);
+  line-height: 1;
 }
 
 .settings .setting-range .input {
@@ -1038,13 +1113,14 @@ body {
   .settings-tabs .seg {
     display: flex;
     width: 100%;
+    padding-bottom: 0.4rem;
   }
 
   .settings-tabs .seg button {
     flex: 0 0 auto;
   }
 
-  .settings-savebar {
+  .settings-savebar.is-dirty {
     padding: var(--s-2) var(--s-3);
   }
 

@@ -32,7 +32,7 @@ const SETTINGS_FIELDS = {
     default: "JPEG XL (JXL)",
   },
   image_distance: {
-    description: "JPEG XL distance: 0 lossless, 1 visually lossless, higher smaller; JPEG sources always stay lossless.",
+    description: "JPEG XL distance: 0 lossless, 1 visually lossless, higher smaller; JPEG sources always stay lossless. The slider covers 0–3; type higher values up to 25 in the number box.",
     default: "1.0",
     example: "e.g. 1.5 for noticeably smaller PNG/HEIC/WebP output",
   },
@@ -193,6 +193,21 @@ const SETTINGS_NUMERIC_BOUNDS = {
 /** Mirrors MAX_CUSTOM_ARGS_LENGTH in backend/app/models/schemas.py. */
 const SETTINGS_CUSTOM_ARGS_MAX_LENGTH = 2000;
 
+/** Mirrors X265_PRESETS in backend/app/video_codecs.py so hidden invalid
+ * preset drafts are not sent. The panel keeps the rendered option list. */
+const SETTINGS_X265_PRESETS = [
+  "ultrafast",
+  "superfast",
+  "veryfast",
+  "faster",
+  "fast",
+  "medium",
+  "slow",
+  "slower",
+  "veryslow",
+  "placebo",
+];
+
 function numericRangeText(name) {
   const bounds = SETTINGS_NUMERIC_BOUNDS[name];
   if (!bounds) return "";
@@ -309,8 +324,8 @@ function settingsFieldTab(name) {
 }
 
 /** Fields that belong to a conditional target-format / target-codec block.
- * Hidden blocks are neither validated nor sent until their target is selected
- * again. */
+ * Hidden invalid values are not sent or reported; valid edits stay pending so
+ * switching targets never drops them. */
 const SETTINGS_IMAGE_FORMAT_GROUPS = {
   jxl: ["image_distance", "image_distance_retry", "image_jxl_effort"],
   heic: ["image_quality_heic", "image_quality_heic_retry"],
@@ -351,34 +366,8 @@ function validateNumericSetting(name, raw) {
   return { ok: true, value };
 }
 
-/** Returns the Python shlex error for unbalanced quotes or a trailing
- * backslash, or null when the value parses. Only the quoting rules that can
- * fail are mirrored; splitting itself stays on the backend. */
-function shlexParseError(value) {
-  let quote = null;
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-    } else if (quote === '"') {
-      if (ch === "\\") {
-        const next = value[i + 1];
-        if (next === undefined) return "No escaped character";
-        if (next === '"' || next === "\\") i++;
-      } else if (ch === '"') {
-        quote = null;
-      }
-    } else if (ch === "\\") {
-      if (i + 1 >= value.length) return "No escaped character";
-      i++;
-    } else if (ch === "'" || ch === '"') {
-      quote = ch;
-    }
-  }
-  return quote ? "No closing quotation" : null;
-}
-
-/** Mirrors the backend custom-argument checks, including quote balance. */
+/** Mirrors the cheap backend custom-argument checks (length and null bytes);
+ * quote parsing stays on the server and maps 422 errors back to the field. */
 function validateCustomArgs(raw) {
   const value = String(raw ?? "");
   if (value.length > SETTINGS_CUSTOM_ARGS_MAX_LENGTH) {
@@ -390,16 +379,11 @@ function validateCustomArgs(raw) {
   if (value.includes("\0")) {
     return { ok: false, error: "Must not contain null bytes." };
   }
-  const parseError = shlexParseError(value);
-  if (parseError) {
-    return { ok: false, error: `Could not be parsed: ${parseError}.` };
-  }
   return { ok: true, value };
 }
 
-/** True when a conditional field is visible for the draft's selected format,
- * codec or mode. Hidden conditional values keep their draft in the form but
- * are ignored until that option is selected again. */
+/** True when a conditional target-format or target-codec field is visible for
+ * the draft's selected format or codec. */
 function isSettingActiveForDraft(name, draft) {
   for (const [format, fields] of Object.entries(SETTINGS_IMAGE_FORMAT_GROUPS)) {
     if (fields.includes(name)) return draft.image_target_format === format;
@@ -417,6 +401,15 @@ function formatListKey(csv) {
     .join(",");
 }
 
+/** Canonical select option for an asset_types value, tolerant of API order. */
+function assetTypesOptionValue(csv) {
+  const key = formatListKey(csv);
+  for (const option of ["IMAGE,VIDEO", "IMAGE", "VIDEO"]) {
+    if (formatListKey(option) === key) return option;
+  }
+  return "IMAGE,VIDEO";
+}
+
 /** Source-codec key that ignores order and the always-skipped target codec. */
 function videoCodecListKey(csv, targetCodec) {
   return [...new Set(
@@ -430,10 +423,12 @@ function videoCodecListKey(csv, targetCodec) {
 }
 
 /** Builds a partial SettingsUpdate from the current form draft and the saved
- * settings, returning per-field errors and a dirty flag. Only changed, active
- * fields are sent, so untouched values (including an API key when its field is
- * blank) are omitted from the PUT body. Retry boolean combinations round-trip
- * unchanged. */
+ * settings, returning per-field errors and a dirty flag. Only changed fields
+ * are sent, so untouched values (including an API key when its field is blank)
+ * are omitted from the PUT body. Valid hidden conditional edits stay in the
+ * payload; invalid hidden values are skipped without blocking save, and
+ * validation errors are only reported for visible fields. Retry boolean
+ * combinations round-trip unchanged. */
 function buildSettingsUpdate(savedSettings, draft, options = {}) {
   const saved = savedSettings || {};
   const errors = {};
@@ -441,12 +436,14 @@ function buildSettingsUpdate(savedSettings, draft, options = {}) {
   let dirty = false;
 
   for (const name of Object.keys(SETTINGS_NUMERIC_BOUNDS)) {
-    if (!isSettingActiveForDraft(name, draft)) continue;
+    const active = isSettingActiveForDraft(name, draft);
     const raw = draft[name];
     const result = validateNumericSetting(name, raw);
     if (!result.ok) {
-      errors[name] = result.error;
-      if (String(raw ?? "").trim() !== String(saved[name] ?? "")) dirty = true;
+      if (active) {
+        errors[name] = result.error;
+        if (String(raw ?? "").trim() !== String(saved[name] ?? "")) dirty = true;
+      }
       continue;
     }
     if (result.value !== Number(saved[name])) {
@@ -464,14 +461,23 @@ function buildSettingsUpdate(savedSettings, draft, options = {}) {
   }
 
   for (const name of SETTINGS_STRING_FIELDS) {
-    if (!isSettingActiveForDraft(name, draft)) continue;
+    const active = isSettingActiveForDraft(name, draft);
     let value = String(draft[name] ?? "");
     if (SETTINGS_TRIM_FIELDS.has(name)) value = value.trim();
+    if (name === "video_preset_hevc" && !SETTINGS_X265_PRESETS.includes(value)) {
+      if (active) {
+        errors[name] = "Select a valid x265 preset.";
+        if (value !== String(saved[name] ?? "")) dirty = true;
+      }
+      continue;
+    }
     if (SETTINGS_ARG_FIELDS.has(name)) {
       const result = validateCustomArgs(value);
       if (!result.ok) {
-        errors[name] = result.error;
-        if (value !== String(saved[name] ?? "").trim()) dirty = true;
+        if (active) {
+          errors[name] = result.error;
+          if (value !== String(saved[name] ?? "").trim()) dirty = true;
+        }
         continue;
       }
       value = result.value;
@@ -481,14 +487,21 @@ function buildSettingsUpdate(savedSettings, draft, options = {}) {
       draft.output_mode === "local" &&
       value === ""
     ) {
-      errors[name] = "Enter a local output directory.";
-      if (value !== String(saved[name] ?? "").trim()) dirty = true;
+      if (active) {
+        errors[name] = "Enter a local output directory.";
+        if (value !== String(saved[name] ?? "").trim()) dirty = true;
+      }
       continue;
     }
     const savedValue = SETTINGS_TRIM_FIELDS.has(name)
       ? String(saved[name] ?? "").trim()
       : String(saved[name] ?? "");
-    if (value !== savedValue) {
+    if (name === "asset_types") {
+      if (formatListKey(value) !== formatListKey(savedValue)) {
+        payload[name] = value;
+        dirty = true;
+      }
+    } else if (value !== savedValue) {
       payload[name] = value;
       dirty = true;
     }
@@ -564,15 +577,26 @@ function mapServerValidationErrors(detail) {
 }
 
 /** Mirrors the backend's URL comparison: trailing slashes, host case and
- * default ports do not make a different API base. */
+ * default ports do not make a different API base. Backslashes, embedded
+ * credentials, whitespace/control characters and percent-encoded hosts are
+ * rejected by the backend, so never normalize them into a match for a plain
+ * URL. */
 function normalizeApiBase(value) {
   const raw = String(value || "").trim();
   if (!raw) return "";
+  if (/[\s\x00-\x1f\x7f]/.test(raw)) return raw.replace(/\/+$/, "");
+  if (raw.includes("\\")) return raw.replace(/\/+$/, "");
+  const authority = raw.match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i);
+  if (authority && authority[1].includes("%")) {
+    return raw.replace(/\/+$/, "");
+  }
   try {
     const url = new URL(raw);
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       return raw.replace(/\/+$/, "");
     }
+    if (url.username || url.password) return raw.replace(/\/+$/, "");
+    if (url.hostname.includes("%")) return raw.replace(/\/+$/, "");
     const path = url.pathname.replace(/\/+$/, "");
     return `${url.protocol}//${url.host.toLowerCase()}${path}${url.search}`;
   } catch (_) {
@@ -584,27 +608,28 @@ function apiBaseChanged(current, saved) {
   return normalizeApiBase(current) !== normalizeApiBase(saved);
 }
 
-/** Guidance shown above the API key input when the base URL changes. */
+/** Guidance shown above the API key input when the base URL changes. This is
+ * the single URL-change/key-clearing notice; the state hint stays quiet while
+ * it is visible. */
 function apiBaseNoticeText(baseChanged, hasStoredKey, clearKey, hasTypedKey) {
   if (!baseChanged) return "";
   if (hasTypedKey) {
-    return "This changes the Immich server URL. The new API key will be stored for it when you save.";
+    return "This changes the Immich server URL. The new API key will be saved for it.";
   }
-  if (hasStoredKey && !clearKey) {
+  if (hasStoredKey && clearKey) {
+    return "This changes the Immich server URL. The stored API key will be cleared when you save.";
+  }
+  if (hasStoredKey) {
     return "This changes the Immich server URL. The stored API key is cleared when you save; enter the key for the new server.";
   }
   return "This changes the Immich server URL. Enter the API key for the new server.";
 }
 
-/** State hint next to the API key input. Never promises a stored key survives
- * an API base URL change. */
+/** State hint next to the API key input. Empty while the URL-change notice is
+ * visible so the clearing message is not repeated. */
 function apiKeyStateText({ savedSet, typed, clearKey, baseChanged }) {
+  if (baseChanged) return "";
   if (clearKey) return "API key will be cleared when you save.";
-  if (savedSet && baseChanged) {
-    return typed
-      ? "New key will be saved with the new API base."
-      : "API base changed; enter the key for the new server. The stored key is cleared on save.";
-  }
   if (savedSet) {
     return typed
       ? "New key will replace the stored key when you save."

@@ -34,8 +34,9 @@ const {
   apiBaseNoticeText,
   apiKeyStateText,
   saveStatusForResponse,
+  assetTypesOptionValue,
 } = vm.runInContext(
-  `${fieldsSource}\n;({ SETTINGS_FIELDS, SETTINGS_NUMERIC_BOUNDS, SETTINGS_BOOLEAN_FIELDS, SETTINGS_STRING_FIELDS, SETTINGS_TAB_FIELDS, SETTINGS_FIELD_TAB, validateNumericSetting, validateCustomArgs, buildSettingsUpdate, fieldHint, mapServerValidationErrors, numericRangeLabel, normalizeApiBase, apiBaseChanged, apiBaseNoticeText, apiKeyStateText, saveStatusForResponse });`,
+  `${fieldsSource}\n;({ SETTINGS_FIELDS, SETTINGS_NUMERIC_BOUNDS, SETTINGS_BOOLEAN_FIELDS, SETTINGS_STRING_FIELDS, SETTINGS_TAB_FIELDS, SETTINGS_FIELD_TAB, validateNumericSetting, validateCustomArgs, buildSettingsUpdate, fieldHint, mapServerValidationErrors, numericRangeLabel, normalizeApiBase, apiBaseChanged, apiBaseNoticeText, apiKeyStateText, saveStatusForResponse, assetTypesOptionValue });`,
   sandbox
 );
 
@@ -260,6 +261,73 @@ test("allow-lists compare as sets and ignore the target video codec", () => {
   assert.equal(changed.payload.convert_video_codecs, "h264,hevc");
 });
 
+test("asset_types compares by allow-list set and selects the canonical option", () => {
+  const reordered = { ...saved, asset_types: "VIDEO,IMAGE" };
+  const fromApi = draftFromSaved(reordered);
+  let result = buildSettingsUpdate(reordered, fromApi);
+  assert.equal(result.dirty, false);
+  assert.deepEqual(plain(result.payload), {});
+
+  const fromSelect = draftFromSaved(reordered);
+  fromSelect.asset_types = "IMAGE,VIDEO";
+  result = buildSettingsUpdate(reordered, fromSelect);
+  assert.equal(result.dirty, false);
+  assert.deepEqual(plain(result.payload), {});
+
+  assert.equal(assetTypesOptionValue("VIDEO,IMAGE"), "IMAGE,VIDEO");
+  assert.equal(assetTypesOptionValue("IMAGE,VIDEO"), "IMAGE,VIDEO");
+  assert.equal(assetTypesOptionValue("VIDEO"), "VIDEO");
+  assert.equal(assetTypesOptionValue("IMAGE"), "IMAGE");
+
+  fromSelect.asset_types = "IMAGE";
+  result = buildSettingsUpdate(reordered, fromSelect);
+  assert.equal(result.dirty, true);
+  assert.deepEqual(plain(result.payload), { asset_types: "IMAGE" });
+});
+
+test("slider fields show their real endpoints while numeric inputs keep full bounds", () => {
+  const formatSource = read("../js/format-utils.js");
+  const panelSandbox = vm.createContext({ URL });
+  const { rangeSettingField } = vm.runInContext(
+    `${formatSource}\n${fieldsSource}\n${panelSource}\n;({ rangeSettingField });`,
+    panelSandbox
+  );
+  const distance = rangeSettingField({
+    name: "image_distance",
+    label: "Distance",
+    id: "set-image-distance",
+    value: 1,
+  });
+  assert.match(distance, /max="3"/);
+  assert.match(distance, /<span>0<\/span><span>3<\/span>/);
+  assert.match(distance, /type="number"[^>]*max="25"/);
+  assert.doesNotMatch(distance, /0–25/);
+  assert.doesNotMatch(panelSource, /numericRangeLabel\("image_distance"/);
+
+  const hevcCrf = rangeSettingField({
+    name: "video_crf_hevc",
+    label: "CRF (0–51)",
+    id: "set-video-crf-hevc",
+    value: 26,
+  });
+  assert.match(hevcCrf, /<span>0<\/span><span>51<\/span>/);
+});
+
+test("AV1-to-HEVC warning sits beside the target codec on Videos", () => {
+  const targetStart = panelSource.indexOf('data-field="video_target_codec"');
+  const targetEnd = panelSource.indexOf('data-codec-group="av1"');
+  assert.ok(targetStart > -1 && targetEnd > targetStart);
+  const targetField = panelSource.slice(targetStart, targetEnd);
+  assert.match(targetField, /id="video-codec-warning"/);
+  assert.match(targetField, /aria-describedby="hint-video_target_codec video-codec-warning error-video_target_codec"/);
+
+  const convertStart = panelSource.indexOf('data-field="convert_video_codecs"');
+  const convertEnd = panelSource.indexOf("</fieldset>", convertStart);
+  assert.ok(convertStart > -1 && convertEnd > convertStart);
+  const convertField = panelSource.slice(convertStart, convertEnd);
+  assert.doesNotMatch(convertField, /video-codec-warning/);
+});
+
 test("all eight retry boolean combinations round-trip and transition exactly", () => {
   for (let savedBits = 0; savedBits < 8; savedBits++) {
     const savedRetry = {
@@ -317,38 +385,93 @@ test("numeric bounds cover every SettingsUpdate numeric field", () => {
   );
 });
 
-test("hidden format blocks keep drafts but are not validated, dirty or sent", () => {
-  const hiddenImage = draftFromSaved();
-  hiddenImage.image_quality_heic = "500";
-  hiddenImage.image_quality_avif = "500";
-  hiddenImage.video_preset_hevc = "not-a-preset";
-  const ignored = buildSettingsUpdate(saved, hiddenImage);
-  assert.deepEqual(plain(ignored.errors), {});
-  assert.equal(ignored.dirty, false);
-  assert.deepEqual(plain(ignored.payload), {});
+test("hidden conditional fields keep valid edits but drop invalid values", () => {
+  // Valid hidden HEIC quality change stays pending and dirty.
+  const hiddenValid = draftFromSaved();
+  hiddenValid.image_quality_heic = "90";
+  let result = buildSettingsUpdate(saved, hiddenValid);
+  assert.deepEqual(plain(result.errors), {});
+  assert.equal(result.dirty, true);
+  assert.deepEqual(plain(result.payload), { image_quality_heic: 90 });
 
-  const changedHidden = draftFromSaved();
-  changedHidden.image_quality_heic = "90";
-  changedHidden.video_preset_hevc = "fast";
-  const changed = buildSettingsUpdate(saved, changedHidden);
-  assert.deepEqual(plain(changed.errors), {});
-  assert.equal(changed.dirty, false);
-  assert.deepEqual(plain(changed.payload), {});
+  // Invalid hidden values do not block and are not sent.
+  const hiddenInvalid = draftFromSaved();
+  hiddenInvalid.image_quality_heic = "500";
+  hiddenInvalid.image_quality_avif = "500";
+  hiddenInvalid.video_preset_hevc = "not-a-preset";
+  result = buildSettingsUpdate(saved, hiddenInvalid);
+  assert.deepEqual(plain(result.errors), {});
+  assert.equal(result.dirty, false);
+  assert.deepEqual(plain(result.payload), {});
 
-  const heic = draftFromSaved();
-  heic.image_target_format = "heic";
-  heic.image_quality_heic = "500";
-  const invalidActive = buildSettingsUpdate(saved, heic);
-  assert.equal(invalidActive.errors.image_quality_heic, "Enter a value between 0 and 100.");
-  assert.equal(invalidActive.dirty, true);
-  assert.equal(invalidActive.payload.image_target_format, "heic");
-  assert.equal(invalidActive.payload.image_quality_heic, undefined);
+  // Switching to the hidden target surfaces the error and blocks that value.
+  hiddenInvalid.image_target_format = "heic";
+  result = buildSettingsUpdate(saved, hiddenInvalid);
+  assert.equal(result.errors.image_quality_heic, "Enter a value between 0 and 100.");
+  assert.equal(result.dirty, true);
+  assert.deepEqual(plain(result.payload), { image_target_format: "heic" });
 
-  // Switching back to the saved format keeps the draft in the field (the panel
-  // does not clear DOM inputs), but it is clean again until selected.
-  heic.image_target_format = "jxl";
-  assert.equal(buildSettingsUpdate(saved, heic).dirty, false);
+  // Switching back hides the invalid draft again; fixing it makes it pending.
+  hiddenInvalid.image_target_format = "jxl";
+  result = buildSettingsUpdate(saved, hiddenInvalid);
+  assert.deepEqual(plain(result.errors), {});
+  assert.equal(result.dirty, false);
+  assert.deepEqual(plain(result.payload), {});
 
+  // A valid change elsewhere still saves while an invalid hidden value is skipped.
+  const mixed = draftFromSaved();
+  mixed.image_quality_heic = "500";
+  mixed.concurrency = "4";
+  result = buildSettingsUpdate(saved, mixed);
+  assert.deepEqual(plain(result.errors), {});
+  assert.deepEqual(plain(result.payload), { concurrency: 4 });
+
+  // Valid hidden HEIC edit survives target switches and saving another change.
+  const pending = draftFromSaved();
+  pending.image_target_format = "heic";
+  pending.image_quality_heic = "90";
+  result = buildSettingsUpdate(saved, pending);
+  assert.deepEqual(plain(result.payload), {
+    image_target_format: "heic",
+    image_quality_heic: 90,
+  });
+  pending.image_target_format = "jxl";
+  pending.concurrency = "5";
+  result = buildSettingsUpdate(saved, pending);
+  assert.deepEqual(plain(result.errors), {});
+  assert.equal(result.dirty, true);
+  assert.deepEqual(plain(result.payload), {
+    concurrency: 5,
+    image_quality_heic: 90,
+  });
+
+  // Hidden HEVC preset: invalid stays out until switched to HEVC, then errors.
+  const hiddenPreset = draftFromSaved();
+  hiddenPreset.video_preset_hevc = "not-a-preset";
+  result = buildSettingsUpdate(saved, hiddenPreset);
+  assert.deepEqual(plain(result.errors), {});
+  assert.equal(result.dirty, false);
+  assert.deepEqual(plain(result.payload), {});
+  hiddenPreset.video_target_codec = "hevc";
+  result = buildSettingsUpdate(saved, hiddenPreset);
+  assert.equal(result.errors.video_preset_hevc, "Select a valid x265 preset.");
+  assert.equal(result.dirty, true);
+  assert.deepEqual(plain(result.payload), { video_target_codec: "hevc" });
+
+  // Video target switching: valid hidden AV1 fields stay pending and are sent.
+  const codecSwitch = draftFromSaved();
+  codecSwitch.video_target_codec = "hevc";
+  codecSwitch.video_crf = "30";
+  codecSwitch.video_preset_hevc = "fast";
+  result = buildSettingsUpdate(saved, codecSwitch);
+  assert.deepEqual(plain(result.errors), {});
+  assert.deepEqual(plain(result.payload), {
+    video_target_codec: "hevc",
+    video_crf: 30,
+    video_preset_hevc: "fast",
+  });
+
+  // Invalid hidden AV1 fields are skipped while HEVC is selected.
   const hevc = draftFromSaved();
   hevc.video_target_codec = "hevc";
   hevc.video_crf = "999";
@@ -356,35 +479,41 @@ test("hidden format blocks keep drafts but are not validated, dirty or sent", ()
   hevc.video_preset_hevc = "fast";
   const video = buildSettingsUpdate(saved, hevc);
   assert.deepEqual(plain(video.errors), {});
+  assert.equal(video.dirty, true);
   assert.deepEqual(plain(video.payload), {
     video_target_codec: "hevc",
     video_preset_hevc: "fast",
   });
 });
+test("custom arguments mirror length and null-byte checks; quotes stay server-validated", () => {
+  assert.deepEqual(plain(validateCustomArgs("-a\u0000b")), {
+    ok: false,
+    error: "Must not contain null bytes.",
+  });
+  assert.deepEqual(plain(validateCustomArgs("x".repeat(2001))), {
+    ok: false,
+    error: "Must be at most 2000 characters.",
+  });
+  // Unbalanced quotes are accepted locally; the server maps the 422 to the field.
+  assert.equal(validateCustomArgs('-vf "scale=1280:720').ok, true);
 
-test("custom arguments fail on unbalanced quotes and trailing escapes like shlex", () => {
-  for (const value of ['-a "unclosed', "'unclosed", 'abc\\']) {
-    const result = validateCustomArgs(value);
-    assert.equal(result.ok, false, value);
-  }
-  assert.equal(
-    validateCustomArgs('-a "unclosed').error,
-    "Could not be parsed: No closing quotation."
-  );
-  assert.equal(
-    validateCustomArgs("abc\\").error,
-    "Could not be parsed: No escaped character."
-  );
-  // Python shlex: single quotes are literal, double quotes escape only \" and \\.
-  for (const value of ["'abc\\'", 'a "b\\c"', '"a\\\\"', '""', 'a\\ b']) {
-    assert.equal(validateCustomArgs(value).ok, true, value);
-  }
   const draft = draftFromSaved();
   draft.video_ffmpeg_args = '-vf "scale=1280:720';
   const result = buildSettingsUpdate(saved, draft);
-  assert.equal(result.errors.video_ffmpeg_args, "Could not be parsed: No closing quotation.");
-  assert.equal(result.payload.video_ffmpeg_args, undefined);
+  assert.deepEqual(plain(result.errors), {});
+  assert.equal(result.payload.video_ffmpeg_args, '-vf "scale=1280:720');
   assert.equal(result.dirty, true);
+
+  const mapped = mapServerValidationErrors([
+    {
+      loc: ["body", "video_ffmpeg_args"],
+      msg: "Value error, could not be parsed: No closing quotation",
+    },
+  ]);
+  assert.equal(
+    mapped.errors.video_ffmpeg_args,
+    "Could not be parsed: No closing quotation."
+  );
 });
 
 test("server 422 details map to field errors and tabs", () => {
@@ -476,10 +605,53 @@ test("API base comparison and key guidance match the cleared-key behavior", () =
     true
   );
 
+  // Strict URL handling matches the backend/security branch: credentials,
+  // backslashes and percent-encoded hosts never collapse into a plain URL.
+  assert.equal(
+    apiBaseChanged("https://u:p@a.example/api", "https://a.example/api"),
+    true
+  );
+  assert.notEqual(
+    normalizeApiBase("https://u:p@a.example/api"),
+    normalizeApiBase("https://a.example/api")
+  );
+  assert.equal(
+    apiBaseChanged("http://evil\\@saved-host/api", "http://saved-host/api"),
+    true
+  );
+  assert.equal(
+    apiBaseChanged("https://a%2Eexample/api", "https://a.example/api"),
+    true
+  );
+  assert.equal(normalizeApiBase("https://a%2Eexample/api"), "https://a%2Eexample/api");
+
   assert.equal(apiBaseNoticeText(false, true, false, false), "");
   const notice = apiBaseNoticeText(true, true, false, false);
   assert.match(notice, /stored API key is cleared when you save/);
   assert.match(notice, /enter the key for the new server/);
+  // One consolidated notice: the state hint stays quiet while base changed.
+  assert.equal(
+    apiKeyStateText({
+      savedSet: true,
+      typed: false,
+      clearKey: false,
+      baseChanged: true,
+    }),
+    ""
+  );
+  assert.match(
+    apiBaseNoticeText(true, true, true, false),
+    /stored API key will be cleared when you save/
+  );
+  assert.equal(
+    apiKeyStateText({
+      savedSet: true,
+      typed: false,
+      clearKey: true,
+      baseChanged: true,
+    }),
+    ""
+  );
   const unchangedGuidance = apiKeyStateText({
     savedSet: true,
     typed: false,
@@ -487,19 +659,11 @@ test("API base comparison and key guidance match the cleared-key behavior", () =
     baseChanged: false,
   });
   assert.match(unchangedGuidance, /leave blank to keep it/);
-  const changedGuidance = apiKeyStateText({
-    savedSet: true,
-    typed: false,
-    clearKey: false,
-    baseChanged: true,
-  });
-  assert.doesNotMatch(changedGuidance, /leave blank to keep it/);
-  assert.match(changedGuidance, /API base changed/);
-  assert.match(changedGuidance, /cleared on save/);
   assert.match(
     apiKeyStateText({ savedSet: true, typed: true, clearKey: false, baseChanged: false }),
     /New key will replace the stored key/
   );
+  assert.match(apiBaseNoticeText(true, false, false, true), /new API key will be saved/);
 
   assert.equal(saveStatusForResponse({ immich_api_key_cleared: true }).tone, "warn");
   assert.match(
