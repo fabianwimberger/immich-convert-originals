@@ -124,11 +124,11 @@ class ReleaseCheckTest(unittest.TestCase):
         self.uv_ref = "ghcr.io/astral-sh/uv:0.13.5"
         self.python_digest = "sha256:" + "a" * 64
         self.uv_digest = "sha256:" + "b" * 64
-        (self.root / "Dockerfile").write_text(
-            f"FROM {self.python_ref}@sha256:{'0' * 64} AS builder\n"
-            f"COPY --from={self.uv_ref}@sha256:{'1' * 64} /uv /bin/uv\n"
-            f"FROM {self.python_ref}@sha256:{'0' * 64}\n"
-        )
+        self.dockerfiles = [
+            self.root / "Dockerfile",
+            self.root / "backend" / "tests" / "integration" / "Dockerfile.runner",
+        ]
+        self.write_dockerfiles(self.python_ref, "0" * 64, self.uv_ref, "1" * 64)
         (self.root / "CHANGELOG.md").write_text(
             "# Changelog\n\nIntro.\n\n## [v2.11.1] - 2026-12-13\n\nOld entry.\n"
         )
@@ -138,6 +138,15 @@ class ReleaseCheckTest(unittest.TestCase):
 
     def tearDown(self):
         self.directory.cleanup()
+
+    def write_dockerfiles(self, python_ref, python_digest, uv_ref, uv_digest):
+        for path in self.dockerfiles:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                f"FROM {python_ref}@sha256:{python_digest} AS builder\n"
+                f"COPY --from={uv_ref}@sha256:{uv_digest} /uv /bin/uv\n"
+                f"FROM {python_ref}@sha256:{python_digest}\n"
+            )
 
     def run_check(self, rebuilt="rebuilt.json", image_digests=None):
         argv = [
@@ -222,7 +231,7 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertIn("- c19f648 deps: bump (#263)", remaining)
         self.assertIn("updates this open PR each week", remaining)
 
-    def test_updates_pinned_base_images_in_dockerfile(self):
+    def test_updates_pinned_base_images_in_all_dockerfiles(self):
         outputs = self.run_check(
             image_digests=[
                 (self.python_ref, self.python_digest),
@@ -231,26 +240,23 @@ class ReleaseCheckTest(unittest.TestCase):
         )
 
         self.assertEqual(outputs["status"], "prepared")
-        dockerfile = (self.root / "Dockerfile").read_text()
-        self.assertIn(
-            f"FROM {self.python_ref}@{self.python_digest} AS builder", dockerfile
-        )
-        self.assertIn(f"FROM {self.python_ref}@{self.python_digest}\n", dockerfile)
-        self.assertIn(
-            f"COPY --from={self.uv_ref}@{self.uv_digest} /uv /bin/uv",
-            dockerfile,
-        )
-        self.assertNotIn("0" * 64, dockerfile)
-        self.assertNotIn("1" * 64, dockerfile)
+        for path in self.dockerfiles:
+            dockerfile = path.read_text()
+            self.assertIn(
+                f"FROM {self.python_ref}@{self.python_digest} AS builder", dockerfile
+            )
+            self.assertIn(f"FROM {self.python_ref}@{self.python_digest}\n", dockerfile)
+            self.assertIn(
+                f"COPY --from={self.uv_ref}@{self.uv_digest} /uv /bin/uv",
+                dockerfile,
+            )
+            self.assertNotIn("0" * 64, dockerfile)
+            self.assertNotIn("1" * 64, dockerfile)
 
     def test_updates_pins_after_a_base_image_tag_bump(self):
         bumped_python = "python:3.16-alpine"
         bumped_uv = "ghcr.io/astral-sh/uv:0.14.0"
-        (self.root / "Dockerfile").write_text(
-            f"FROM {bumped_python}@sha256:{'2' * 64} AS builder\n"
-            f"COPY --from={bumped_uv}@sha256:{'3' * 64} /uv /bin/uv\n"
-            f"FROM {bumped_python}@sha256:{'2' * 64}\n"
-        )
+        self.write_dockerfiles(bumped_python, "2" * 64, bumped_uv, "3" * 64)
         with patch.object(release_check, "ROOT", self.root):
             refs = release_check.dockerfile_image_refs()
         self.assertEqual(refs, [bumped_python, bumped_uv])
@@ -263,11 +269,12 @@ class ReleaseCheckTest(unittest.TestCase):
         )
 
         self.assertEqual(outputs["status"], "prepared")
-        dockerfile = (self.root / "Dockerfile").read_text()
-        self.assertIn(f"FROM {bumped_python}@{self.python_digest}", dockerfile)
-        self.assertIn(f"COPY --from={bumped_uv}@{self.uv_digest}", dockerfile)
-        self.assertNotIn("2" * 64, dockerfile)
-        self.assertNotIn("3" * 64, dockerfile)
+        for path in self.dockerfiles:
+            dockerfile = path.read_text()
+            self.assertIn(f"FROM {bumped_python}@{self.python_digest}", dockerfile)
+            self.assertIn(f"COPY --from={bumped_uv}@{self.uv_digest}", dockerfile)
+            self.assertNotIn("2" * 64, dockerfile)
+            self.assertNotIn("3" * 64, dockerfile)
 
     def test_writes_fresh_dockerfile_for_discovered_pins(self):
         pairs = [
@@ -284,13 +291,91 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertNotIn("1" * 64, fresh)
 
     def test_rejects_invalid_base_image_digest(self):
-        with self.assertRaises(ValueError):
-            release_check.update_dockerfile_pins(
-                {self.python_ref: "sha256:short", self.uv_ref: self.uv_digest}
-            )
-        self.assertEqual(
-            (self.root / "Dockerfile").read_text().count("0" * 64), 2
+        with patch.object(release_check, "ROOT", self.root):
+            with self.assertRaises(ValueError):
+                release_check.update_dockerfile_pins(
+                    {self.python_ref: "sha256:short", self.uv_ref: self.uv_digest}
+                )
+        for path in self.dockerfiles:
+            self.assertEqual(path.read_text().count("0" * 64), 2)
+
+    def test_rejects_inconsistent_dockerfiles_without_writing(self):
+        self.dockerfiles[1].write_text(
+            f"FROM {self.python_ref}@sha256:{'4' * 64} AS builder\n"
+            f"COPY --from={self.uv_ref}@sha256:{'5' * 64} /uv /bin/uv\n"
+            f"COPY --from=nginx:1.31-alpine@sha256:{'6' * 64} /etc/nginx /etc/nginx\n"
+            f"FROM {self.python_ref}@sha256:{'4' * 64}\n"
         )
+        with patch.object(release_check, "ROOT", self.root):
+            with self.assertRaises(ValueError):
+                release_check.update_dockerfile_pins(
+                    {self.python_ref: self.python_digest, self.uv_ref: self.uv_digest}
+                )
+        self.assertEqual(self.dockerfiles[0].read_text().count("0" * 64), 2)
+        self.assertIn("4" * 64, self.dockerfiles[1].read_text())
+        for path in self.dockerfiles:
+            self.assertNotIn(self.python_digest, path.read_text())
+            self.assertNotIn(self.uv_digest, path.read_text())
+
+    def test_discovers_pins_from_all_dockerfiles(self):
+        self.dockerfiles[1].write_text(
+            f"FROM {self.python_ref}@sha256:{'4' * 64} AS builder\n"
+            f"COPY --from={self.uv_ref}@sha256:{'5' * 64} /uv /bin/uv\n"
+            f"COPY --from=nginx:1.31-alpine@sha256:{'6' * 64} /etc/nginx /etc/nginx\n"
+            f"FROM {self.python_ref}@sha256:{'4' * 64}\n"
+        )
+        with patch.object(release_check, "ROOT", self.root):
+            refs = release_check.dockerfile_image_refs()
+        self.assertEqual(refs, [self.python_ref, self.uv_ref, "nginx:1.31-alpine"])
+
+    def test_updates_each_dockerfile_only_for_its_own_pins(self):
+        nginx_ref = "nginx:1.31-alpine"
+        nginx_digest = "sha256:" + "c" * 64
+        self.dockerfiles[1].write_text(
+            f"FROM {self.python_ref}@sha256:{'4' * 64} AS builder\n"
+            f"COPY --from={self.uv_ref}@sha256:{'5' * 64} /uv /bin/uv\n"
+            f"COPY --from={nginx_ref}@sha256:{'6' * 64} /etc/nginx /etc/nginx\n"
+            f"FROM {self.python_ref}@sha256:{'4' * 64}\n"
+        )
+        digests = {
+            self.python_ref: self.python_digest,
+            self.uv_ref: self.uv_digest,
+            nginx_ref: nginx_digest,
+        }
+        with patch.object(release_check, "ROOT", self.root):
+            release_check.update_dockerfile_pins(digests)
+        root_dockerfile = self.dockerfiles[0].read_text()
+        self.assertIn(f"FROM {self.python_ref}@{self.python_digest}", root_dockerfile)
+        self.assertIn(f"COPY --from={self.uv_ref}@{self.uv_digest}", root_dockerfile)
+        self.assertNotIn(nginx_ref, root_dockerfile)
+        runner_dockerfile = self.dockerfiles[1].read_text()
+        self.assertIn(nginx_ref + "@" + nginx_digest, runner_dockerfile)
+        self.assertIn(f"COPY --from={self.uv_ref}@{self.uv_digest}", runner_dockerfile)
+        self.assertNotIn("6" * 64, runner_dockerfile)
+
+        destination = self.root / "Dockerfile.fresh"
+        with patch.object(release_check, "ROOT", self.root):
+            release_check.write_dockerfile_fresh(digests.items(), destination)
+        fresh = destination.read_text()
+        self.assertIn(f"FROM {self.python_ref}@{self.python_digest}", fresh)
+        self.assertIn(f"COPY --from={self.uv_ref}@{self.uv_digest}", fresh)
+        self.assertNotIn(nginx_ref, fresh)
+
+    def test_rejects_missing_digest_for_pinned_image(self):
+        nginx_ref = "nginx:1.31-alpine"
+        self.dockerfiles[1].write_text(
+            f"FROM {self.python_ref}@sha256:{'4' * 64} AS builder\n"
+            f"COPY --from={self.uv_ref}@sha256:{'5' * 64} /uv /bin/uv\n"
+            f"COPY --from={nginx_ref}@sha256:{'6' * 64} /etc/nginx /etc/nginx\n"
+            f"FROM {self.python_ref}@sha256:{'4' * 64}\n"
+        )
+        with patch.object(release_check, "ROOT", self.root):
+            with self.assertRaisesRegex(ValueError, nginx_ref):
+                release_check.update_dockerfile_pins(
+                    {self.python_ref: self.python_digest, self.uv_ref: self.uv_digest}
+                )
+        self.assertNotIn(self.python_digest, self.dockerfiles[0].read_text())
+        self.assertNotIn(self.python_digest, self.dockerfiles[1].read_text())
 
     def test_workflow_does_not_hardcode_base_image_tags(self):
         workflow = (

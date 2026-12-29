@@ -1455,12 +1455,45 @@ class TestGetAlbumAssets:
         result = client.get_album_assets("album-1")
         assert [a.id for a in result] == ["a1"]
         body = json.loads(responses.calls[0].request.body)
-        # Every type, archived and trashed included, locked never.
+        # Same defaults as a library search: timeline only, trashed excluded,
+        # locked never touched.
         assert body["filter"] == {
             "albumIds": {"any": ["album-1"]},
-            "visibility": {"ne": "locked"},
+            "visibility": {"eq": "timeline"},
+            "trashedAt": {"eq": None},
         }
         assert body["size"] == 500
+
+    @responses.activate
+    def test_archived_deleted_and_filename_filters(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response(["a1"], None))
+        client.get_album_assets(
+            "album-1",
+            asset_type="IMAGE",
+            with_archived=True,
+            with_deleted=True,
+            original_filename="  pic ",
+            taken_after="2023-01-01T00:00:00Z",
+            taken_before="2023-12-31T23:59:59Z",
+        )
+        body = json.loads(responses.calls[0].request.body)
+        assert body["filter"] == {
+            "type": {"eq": "IMAGE"},
+            "albumIds": {"any": ["album-1"]},
+            "visibility": {"ne": "locked"},
+            "originalFileName": {"like": "pic"},
+            "takenAt": {
+                "gte": "2023-01-01T00:00:00Z",
+                "lte": "2023-12-31T23:59:59Z",
+            },
+        }
+
+    @responses.activate
+    def test_locked_assets_excluded_when_archived_included(self, client):
+        responses.add(responses.POST, SEARCH_URL, json=_search_response([], None))
+        client.get_album_assets("album-1", with_archived=True)
+        body = json.loads(responses.calls[0].request.body)
+        assert body["filter"]["visibility"] == {"ne": "locked"}
 
     @responses.activate
     def test_follows_cursor_across_pages(self, client, monkeypatch):

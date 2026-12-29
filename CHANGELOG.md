@@ -5,7 +5,9 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v2.13.0] - 2026-12-29
+
+The Settings page is redesigned, deployment security is hardened, and the documentation site is published.
 
 ### Security
 
@@ -13,12 +15,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changing the Immich API base URL now clears the stored API key, so the key must be re-entered for the new server.
 - Run snapshots no longer store the API key; existing snapshots are scrubbed at startup, and SQLite is vacuumed after scrubbing when possible. Older runs and previews only run while Settings points at the same server. If you upgrade from a version that stored keys in run snapshots, rotate that Immich API key. Retrying failed assets and applying a preview now return 424 when the key for the run's server is missing.
 - Redirects from Immich to a different scheme, host or port are refused instead of forwarding the API key.
-- Immich API base URLs containing a username or password (`user:pass@`) are rejected with 422; remove the credentials from the URL.
+- Immich API base URLs containing a username or password (`user:pass@`) are rejected with 422; remove the credentials from the URL. Untrusted filenames, album names, errors and configured values are escaped in the UI, local output paths reject traversal from Immich-supplied names, and failure CSV exports neutralize spreadsheet formulas.
 - The SQLite database file and its WAL/SHM files are restricted to mode 0600.
 
 ### Changed
 
 - The Settings page is split into Connection, What to convert, Images, Videos and Output & safety tabs with a single sticky save bar, dirty tracking across tabs, inline validation and a Clear API key action. Saving sends only changed fields.
+
+### Fixes
+
+- Album searches now apply the archived, deleted, filename, asset type and date filters consistently with library searches, and locked assets stay excluded.
+- Local output no longer overwrites duplicate filenames: collisions get a `-2`, `-3`, ... suffix shared by the converted file, its live-photo video and the kept original.
+- Skipped or failed outcomes that did not replace an asset no longer add bytes to run totals or savings.
+- Settings API validation rejects invalid output modes, non-absolute local output directories, unknown asset types, image formats or video codecs, and malformed audio bitrates.
+- Narrow-screen checkbox rows keep their labels and defaults aligned; switching the video target codec preserves source-codec selections; the sticky save bar covers scrolled content; and the extra ffmpeg arguments hint covers both AV1 and HEVC options.
+- Release checks update pinned base images in both Dockerfiles, and pull-request Docker builds run when `uv.lock` changes.
+
+### Dependencies
+
+- FastAPI 0.168.3 → 0.168.5.
+
+### Documentation & Links
+
+- [README](https://github.com/fabianwimberger/immich-convert-originals#readme)
+- [Documentation](https://fabianwimberger.github.io/immich-convert-originals/)
+- [Full changelog](https://github.com/fabianwimberger/immich-convert-originals/compare/v2.12.1...v2.13.0)
 
 ## [v2.12.1] - 2026-12-21
 

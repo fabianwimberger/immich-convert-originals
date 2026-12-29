@@ -2,7 +2,7 @@
 
 import asyncio
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +12,7 @@ from app.models.schemas import (
     SettingsUpdate,
     TestConnectionRequest,
     TestConnectionResponse,
+    validate_effective_local_output,
 )
 from app.models.settings import SETTINGS_ROW_ID, Settings
 from app.security import normalize_immich_api_base
@@ -44,6 +45,22 @@ async def update_settings(data: SettingsUpdate, db: AsyncSession = Depends(get_d
         for key, value in data.model_dump(exclude_unset=True).items()
         if value is not None
     }
+    try:
+        validate_effective_local_output(
+            updates.get("output_mode", row.output_mode),
+            updates.get("local_output_dir", row.local_output_dir),
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=[
+                {
+                    "type": "value_error",
+                    "loc": ["body", "local_output_dir"],
+                    "msg": f"Value error, {exc}",
+                }
+            ],
+        ) from exc
     key_cleared = False
     if "immich_api_base" in updates and normalize_immich_api_base(
         updates["immich_api_base"]

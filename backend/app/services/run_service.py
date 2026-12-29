@@ -191,6 +191,90 @@ def _local_original_path(local_output_dir: str, asset: Asset) -> str:
     return _path_within(local_output_dir, year, month, "originals", filename)
 
 
+def _remove_local_paths(paths: list[str]) -> None:
+    """Best-effort cleanup for placeholder or partially written local files."""
+    for path in paths:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logger.warning("Failed to clean up %s: %s", path, e)
+
+
+def _reserve_local_output_paths(
+    local_output_dir: str,
+    asset: Asset,
+    target_format: str,
+    *,
+    include_original: bool,
+    video_extension: str | None,
+) -> tuple[str, str | None, str | None]:
+    """Reserve unique destination paths for one asset's local output.
+
+    Existing files must never be overwritten, so a taken name gets a
+    deterministic -2, -3, ... suffix shared by the converted file, its live
+    photo video sidecar and the optional original copy. Paths are claimed with
+    O_CREAT|O_EXCL, which also makes concurrent workers race-safe.
+    """
+    filename = _safe_original_file_name(asset.original_file_name)
+    base_name, original_extension = os.path.splitext(filename)
+    year, month = _asset_date_parts(asset)
+    suffix_number = 1
+    while True:
+        suffix = "" if suffix_number == 1 else f"-{suffix_number}"
+        dest_path = _path_within(
+            local_output_dir,
+            year,
+            month,
+            f"{base_name}{suffix}.{target_format}",
+        )
+        original_dest = (
+            _path_within(
+                local_output_dir,
+                year,
+                month,
+                "originals",
+                f"{base_name}{suffix}{original_extension}",
+            )
+            if include_original
+            else None
+        )
+        video_dest = (
+            _path_within(
+                local_output_dir,
+                year,
+                month,
+                f"{base_name}{suffix}{video_extension}",
+            )
+            if video_extension
+            else None
+        )
+        paths = list(
+            dict.fromkeys(
+                path
+                for path in (dest_path, original_dest, video_dest)
+                if path is not None
+            )
+        )
+        for path in paths:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        reserved: list[str] = []
+        try:
+            for path in paths:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+                os.close(fd)
+                reserved.append(path)
+        except FileExistsError:
+            _remove_local_paths(reserved)
+            suffix_number += 1
+            continue
+        except BaseException:
+            _remove_local_paths(reserved)
+            raise
+        return dest_path, original_dest, video_dest
+
+
 # Best-effort format guess from Immich metadata alone (mime type, then
 # filename extension), so an excluded format can be skipped before spending
 # any bandwidth downloading it. Mirrors transcode.detect_format()'s magic-byte
@@ -264,6 +348,18 @@ def _is_video_skip(error: str | None) -> bool:
     return error is not None and error.startswith(("Already ", "Codec excluded"))
 
 
+def _skip_larger_output(result: dict[str, Any]) -> dict[str, Any]:
+    """Skip an asset whose output is larger without recording byte totals.
+
+    Nothing replaced the original, so a skipped asset must not contribute a
+    before/after size pair to the run totals.
+    """
+    result["status"] = "skipped"
+    result["input_bytes"] = 0
+    result["output_bytes"] = 0
+    return result
+
+
 def _detect_image_format_from_metadata(asset: Asset) -> str | None:
     mime_type = asset.original_mime_type.lower() if asset.original_mime_type else None
     if mime_type in _FORMAT_MIME_MAP:
@@ -334,23 +430,11 @@ def _should_skip_external(asset: Asset, cfg: dict[str, Any]) -> str | None:
 
 
 def _save_live_photo_video(
-    client: ImmichClient, asset: Asset, still_path: str
+    client: ImmichClient, video_id: str, target_path: str
 ) -> str | None:
-    """Save a live photo's video next to the converted still, under the same
-    name. The still no longer embeds it, so local output would otherwise
-    lose it. Returns an error message, or None on success."""
-    video = client.get_asset_full(asset.live_photo_video_id or "")
-    if video is None:
-        return "Live photo video not found"
-    try:
-        video_id = validate_asset_id(video.id)
-        extension = _safe_extension(video.original_file_name, ".mp4")
-        target_path = _path_within(
-            os.path.dirname(still_path),
-            os.path.basename(os.path.splitext(still_path)[0] + extension),
-        )
-    except ValueError as e:
-        return str(e)
+    """Save a live photo's video next to the converted still. The still no
+    longer embeds it, so local output would otherwise lose it. Returns an
+    error message, or None on success."""
     _, error = client.download_original(video_id, target_path)
     return error
 
@@ -362,12 +446,34 @@ class _ConvertedVideo:
     output_bytes: int
 
 
+class _UnsetVideo:
+    """Sentinel for a live photo video lookup that has not happened yet."""
+
+
+_UNSET_VIDEO = _UnsetVideo()
+
+# Only outcomes backed by a converted result (or a local save/preview of one)
+# contribute a before/after byte pair. Failed, skipped and impossible outcomes
+# never replaced the asset and must not skew Run totals or the Saved column.
+_BYTE_TOTAL_STATUSES = frozenset(
+    {"success", "partial_success", "dry_run_preview", "saved_local"}
+)
+
+
+def _normalize_byte_totals(result: dict[str, Any]) -> dict[str, Any]:
+    if result.get("status") not in _BYTE_TOTAL_STATUSES:
+        result["input_bytes"] = 0
+        result["output_bytes"] = 0
+    return result
+
+
 def _convert_live_photo_video(
     asset: Asset,
     client: ImmichClient,
     cfg: dict[str, Any],
     input_path: str,
     output_path: str,
+    video: Asset | None | _UnsetVideo = _UNSET_VIDEO,
 ) -> _ConvertedVideo | None:
     """Re-encode a live photo's video to output_path.
 
@@ -376,7 +482,8 @@ def _convert_live_photo_video(
     smaller, or it couldn't be fetched or converted. None of these is a
     reason to fail the still, which then keeps the existing video.
     """
-    video = client.get_asset_full(asset.live_photo_video_id or "")
+    if isinstance(video, _UnsetVideo):
+        video = client.get_asset_full(asset.live_photo_video_id or "")
     if video is None:
         return None
     try:
@@ -411,6 +518,14 @@ def _process_asset_sync(
     asset: Asset, client: ImmichClient, cfg: dict[str, Any], work_dir: str
 ) -> dict[str, Any]:
     """Blocking pipeline for a single asset. Runs on a worker thread."""
+    return _normalize_byte_totals(
+        _process_asset_sync_pipeline(asset, client, cfg, work_dir)
+    )
+
+
+def _process_asset_sync_pipeline(
+    asset: Asset, client: ImmichClient, cfg: dict[str, Any], work_dir: str
+) -> dict[str, Any]:
     input_path = ""
     output_path = ""
     video_input_path = ""
@@ -436,8 +551,6 @@ def _process_asset_sync(
     dry_run = cfg["dry_run"]
     output_mode = cfg.get("output_mode", "upload")
     local_output_dir = cfg.get("local_output_dir", "")
-    dest_path: str | None = None
-    original_dest: str | None = None
     if not is_video:
         skip_reason = _should_skip_by_mime_type(asset, cfg)
         if skip_reason:
@@ -457,9 +570,9 @@ def _process_asset_sync(
         # Validate local paths before downloading/transcoding: a bad filename
         # should fail immediately, not after an expensive conversion.
         try:
-            dest_path = _local_output_path(local_output_dir, asset, target_format)
+            _local_output_path(local_output_dir, asset, target_format)
             if cfg.get("local_keep_originals"):
-                original_dest = _local_original_path(local_output_dir, asset)
+                _local_original_path(local_output_dir, asset)
         except ValueError as e:
             result["status"] = "failed_error"
             result["error"] = str(e)
@@ -562,18 +675,22 @@ def _process_asset_sync(
                     is_valid = validate_output(output_path, target_format)
 
                 if not tx.success or not is_valid:
-                    result["status"] = "skipped"
-                    return result
+                    return _skip_larger_output(result)
 
                 output_bytes = tx.output_bytes
                 result["output_bytes"] = output_bytes
 
                 if output_bytes > input_bytes and not cfg["accept_retry_output"]:
-                    result["status"] = "skipped"
-                    return result
+                    return _skip_larger_output(result)
             else:
-                result["status"] = "skipped"
-                return result
+                return _skip_larger_output(result)
+
+        # Local output saves the live photo's video next to the still, and
+        # conversion needs the same metadata. Fetch it once up front instead
+        # of looking it up again after conversion declines to re-encode it.
+        live_photo_video: Asset | None | _UnsetVideo = _UNSET_VIDEO
+        if asset.live_photo_video_id and output_mode == "local" and not dry_run:
+            live_photo_video = client.get_asset_full(asset.live_photo_video_id or "")
 
         converted_video = None
         if (
@@ -582,7 +699,12 @@ def _process_asset_sync(
             and cfg.get("convert_live_photo_videos")
         ):
             converted_video = _convert_live_photo_video(
-                asset, client, cfg, video_input_path, video_output_path
+                asset,
+                client,
+                cfg,
+                video_input_path,
+                video_output_path,
+                video=live_photo_video,
             )
             if converted_video:
                 result["input_bytes"] += converted_video.input_bytes
@@ -598,32 +720,63 @@ def _process_asset_sync(
         if output_mode == "local":
             # Convert-only: write to disk instead of touching Immich at all
             # -- no upload, no delete, original stays exactly as it was.
-            assert dest_path is not None
-            video_dest = (
-                _assert_within(
-                    local_output_dir, os.path.splitext(dest_path)[0] + ".mp4"
-                )
-                if converted_video
-                else None
-            )
-            os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-            shutil.move(output_path, dest_path)
-
-            if original_dest is not None:
-                os.makedirs(os.path.dirname(original_dest), exist_ok=True)
-                shutil.copy2(input_path, original_dest)
-
-            if video_dest is not None:
-                shutil.move(video_output_path, video_dest)
+            live_video_id: str | None = None
+            live_video_error: str | None = None
+            video_extension: str | None = None
+            if converted_video:
+                video_extension = ".mp4"
             elif asset.live_photo_video_id:
-                error = _save_live_photo_video(client, asset, dest_path)
-                if error:
-                    result["status"] = "failed_download"
-                    result["error"] = error
-                    return result
+                assert not isinstance(live_photo_video, _UnsetVideo)
+                live_video = live_photo_video
+                if live_video is None:
+                    live_video_error = "Live photo video not found"
+                else:
+                    try:
+                        live_video_id = validate_asset_id(live_video.id)
+                    except ValueError as e:
+                        live_video_error = str(e)
+                    else:
+                        video_extension = _safe_extension(
+                            live_video.original_file_name, ".mp4"
+                        )
 
-            result["status"] = "saved_local"
-            return result
+            if live_video_error is not None:
+                result["status"] = "failed_download"
+                result["error"] = live_video_error
+                return result
+
+            dest_path, original_dest, video_dest = _reserve_local_output_paths(
+                local_output_dir,
+                asset,
+                target_format,
+                include_original=bool(cfg.get("local_keep_originals")),
+                video_extension=video_extension,
+            )
+            reserved_paths = [
+                path
+                for path in (dest_path, original_dest, video_dest)
+                if path is not None
+            ]
+            try:
+                shutil.move(output_path, dest_path)
+                if original_dest is not None:
+                    shutil.copy2(input_path, original_dest)
+                if converted_video:
+                    assert video_dest is not None
+                    shutil.move(video_output_path, video_dest)
+                elif live_video_id is not None:
+                    assert video_dest is not None
+                    error = _save_live_photo_video(client, live_video_id, video_dest)
+                    if error:
+                        _remove_local_paths(reserved_paths)
+                        result["status"] = "failed_download"
+                        result["error"] = error
+                        return result
+                result["status"] = "saved_local"
+                return result
+            except Exception:
+                _remove_local_paths(reserved_paths)
+                raise
 
         base_name = os.path.splitext(asset.original_file_name)[0]
         new_filename = f"{base_name}.{target_format}"
@@ -731,15 +884,21 @@ async def _resolve_assets(client: ImmichClient, cfg: dict[str, Any]) -> list[Ass
             and (cfg.get("include_deleted") or not a.is_trashed)
         ]
 
-    assets = []
+    assets: list[Asset] = []
     if cfg.get("album_id"):
-        album_assets = await asyncio.to_thread(client.get_album_assets, cfg["album_id"])
         asset_types = cfg["asset_types"].split(",")
-        assets = [a for a in album_assets if a.type in asset_types]
-        if cfg.get("taken_after"):
-            assets = [a for a in assets if a.file_created_at >= cfg["taken_after"]]
-        if cfg.get("taken_before"):
-            assets = [a for a in assets if a.file_created_at <= cfg["taken_before"]]
+        for atype in asset_types:
+            album_assets = await asyncio.to_thread(
+                client.get_album_assets,
+                cfg["album_id"],
+                asset_type=atype,
+                with_archived=cfg.get("include_archived", False),
+                with_deleted=cfg.get("include_deleted", False),
+                original_filename=cfg.get("original_filename"),
+                taken_after=cfg.get("taken_after"),
+                taken_before=cfg.get("taken_before"),
+            )
+            assets.extend(a for a in album_assets if a.type == atype)
     else:
         for atype in cfg["asset_types"].split(","):
             assets.extend(
@@ -754,7 +913,9 @@ async def _resolve_assets(client: ImmichClient, cfg: dict[str, Any]) -> list[Ass
                 )
             )
 
-    assets = [a for a in assets if not _is_live_photo_video(a)]
+    assets = [
+        a for a in assets if not _is_live_photo_video(a) and a.visibility != "locked"
+    ]
 
     if not cfg.get("skip_done_filter"):
         async with AsyncSessionLocal() as db:
@@ -786,6 +947,11 @@ async def _persist_asset_result(
     status = result["status"]
     input_bytes = result.get("input_bytes", 0)
     output_bytes = result.get("output_bytes", 0)
+    if status not in _BYTE_TOTAL_STATUSES:
+        # Outcomes that never replaced the asset contribute no before/after
+        # bytes to outcomes or run totals.
+        input_bytes = 0
+        output_bytes = 0
 
     increments: dict[str, Any] = {"processed_count": Run.processed_count + 1}
     if status in ("success", "partial_success", "dry_run_preview", "saved_local"):

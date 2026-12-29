@@ -118,9 +118,9 @@ const SETTINGS_FIELDS = {
     example: "e.g. -strip",
   },
   video_ffmpeg_args: {
-    description: "Passed as typed to ffmpeg before the output file; a custom -svtav1-params or -map replaces the built-in one, which can break HDR or stream selection.",
+    description: "Passed as typed to ffmpeg before the output file; a custom -svtav1-params (AV1), -x265-params (HEVC) or -map replaces the built-in one, which can break HDR or stream selection.",
     default: "none",
-    example: "e.g. -svtav1-params film-grain=8",
+    example: "e.g. -svtav1-params film-grain=8 for AV1, or -x265-params log-level=error for HEVC",
   },
   convert_live_photo_videos: {
     description: "Re-encodes live photo videos with the target codec and quality settings; lossy, original kept only if the result is not smaller. Off leaves them untouched.",
@@ -148,7 +148,7 @@ const SETTINGS_FIELDS = {
     default: "Upload to Immich",
   },
   local_output_dir: {
-    description: "Local output directory path inside the container with year/month subfolders; mount it as a volume to reach the files.",
+    description: "Absolute local output directory path inside the container with year/month subfolders; mount it as a volume to reach the files.",
     default: "/app/output",
     example: "e.g. /app/output",
   },
@@ -382,6 +382,18 @@ function validateCustomArgs(raw) {
   return { ok: true, value };
 }
 
+/** Mirrors the backend safe ffmpeg bitrate syntax, e.g. 64k, 128k, 1M. */
+const VIDEO_AUDIO_BITRATE_RE = /^([0-9]+(?:\.[0-9]+)?)([kKmMgG]?)$/;
+
+function validateVideoAudioBitrate(raw) {
+  const value = String(raw ?? "").trim();
+  const match = value.match(VIDEO_AUDIO_BITRATE_RE);
+  if (!match || !/[1-9]/.test(match[1])) {
+    return { ok: false, error: "Enter a bitrate like 64k or 128k." };
+  }
+  return { ok: true, value };
+}
+
 /** True when a conditional target-format or target-codec field is visible for
  * the draft's selected format or codec. */
 function isSettingActiveForDraft(name, draft) {
@@ -391,6 +403,7 @@ function isSettingActiveForDraft(name, draft) {
   for (const [codec, fields] of Object.entries(SETTINGS_VIDEO_CODEC_GROUPS)) {
     if (fields.includes(name)) return draft.video_target_codec === codec;
   }
+  if (name === "local_output_dir") return draft.output_mode === "local";
   return true;
 }
 
@@ -482,16 +495,31 @@ function buildSettingsUpdate(savedSettings, draft, options = {}) {
       }
       value = result.value;
     }
-    if (
-      name === "local_output_dir" &&
-      draft.output_mode === "local" &&
-      value === ""
-    ) {
-      if (active) {
-        errors[name] = "Enter a local output directory.";
-        if (value !== String(saved[name] ?? "").trim()) dirty = true;
+    if (name === "video_audio_bitrate") {
+      const result = validateVideoAudioBitrate(value);
+      if (!result.ok) {
+        if (active) {
+          errors[name] = result.error;
+          if (value !== String(saved[name] ?? "").trim()) dirty = true;
+        }
+        continue;
       }
-      continue;
+      value = result.value;
+    }
+    if (name === "local_output_dir") {
+      let error = "";
+      if (value === "") {
+        error = "Enter a local output directory.";
+      } else if (!value.startsWith("/")) {
+        error = "Enter an absolute directory path.";
+      }
+      if (error) {
+        if (active) {
+          errors[name] = error;
+          if (value !== String(saved[name] ?? "").trim()) dirty = true;
+        }
+        continue;
+      }
     }
     const savedValue = SETTINGS_TRIM_FIELDS.has(name)
       ? String(saved[name] ?? "").trim()
@@ -707,7 +735,7 @@ function renderFormatCheckboxes(idPrefix, selectedCsv) {
   const selected = new Set(selectedCsv.split(","));
   return IMAGE_FORMAT_OPTIONS.map(
     ([value, label]) =>
-      `<label class="check"><input type="checkbox" data-format="${value}" id="${idPrefix}-${value}" ${selected.has(value) ? "checked" : ""} /> ${label}</label>`
+      `<label class="check"><input type="checkbox" data-format="${value}" id="${idPrefix}-${value}" ${selected.has(value) ? "checked" : ""} /> <span class="check__text">${label}</span></label>`
   ).join("");
 }
 
@@ -737,20 +765,35 @@ const VIDEO_CODEC_OPTIONS = [
 ];
 
 /** Renders the source-codec allow-list. The target codec is shown checked and
- * disabled: same-codec sources are always skipped, so it isn't a choice. */
+ * disabled: same-codec sources are always skipped, so it isn't a choice. Its
+ * underlying selection is kept in data-source-checked so switching targets
+ * never invents a selection the user did not make. */
 function renderVideoCodecCheckboxes(idPrefix, selectedCsv, targetCodec) {
-  const selected = new Set(selectedCsv.split(","));
+  const selected = new Set(
+    String(selectedCsv ?? "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean)
+  );
   return VIDEO_CODEC_OPTIONS.map(([value, label]) => {
     const isTarget = value === targetCodec;
-    return `<label class="check"><input type="checkbox" data-codec="${value}" id="${idPrefix}-${value}" ${isTarget || selected.has(value) ? "checked" : ""} ${isTarget ? "disabled" : ""} /> ${label}${isTarget ? " (target, always skipped)" : ""}</label>`;
+    const sourceSelected = selected.has(value);
+    return `<label class="check"><input type="checkbox" data-codec="${value}" id="${idPrefix}-${value}" data-source-checked="${sourceSelected}" ${isTarget || sourceSelected ? "checked" : ""} ${isTarget ? "disabled" : ""} /> <span class="check__text">${label}${isTarget ? " (target, always skipped)" : ""}</span></label>`;
   }).join("");
 }
 
-/** Reads the source-codec checkbox group back into a comma-separated string. */
+/** Reads the source-codec checkbox group back into a comma-separated string.
+ * For the disabled target codec, which is always rendered checked, returns
+ * the underlying source selection instead of the forced checked state. */
 function readVideoCodecCheckboxes(root, idPrefix) {
-  return VIDEO_CODEC_OPTIONS.filter(([value]) =>
-    root.querySelector(`#${idPrefix}-${value}`).checked
-  )
+  return VIDEO_CODEC_OPTIONS.filter(([value]) => {
+    const box = root.querySelector(`#${idPrefix}-${value}`);
+    if (!box) return false;
+    if (box.disabled && box.dataset && box.dataset.sourceChecked !== undefined) {
+      return box.dataset.sourceChecked === "true";
+    }
+    return box.checked;
+  })
     .map(([value]) => value)
     .join(",");
 }

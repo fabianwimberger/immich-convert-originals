@@ -52,7 +52,7 @@ class TestDerivedValues:
 
     def test_validator_accepts_every_source_codec_and_rejects_others(self):
         SettingsUpdate(convert_video_codecs=video_codecs.DEFAULT_CONVERT_VIDEO_CODECS)
-        for bad in ("divx", "h264,divx"):
+        for bad in ("", "divx", "h264,divx", "h264,", ",h264", ",,", "h264,,hevc"):
             try:
                 SettingsUpdate(convert_video_codecs=bad)
             except ValueError:

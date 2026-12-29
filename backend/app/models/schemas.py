@@ -1,6 +1,8 @@
 """Pydantic schemas for API requests and responses."""
 
 import json
+import os
+import re
 import shlex
 from datetime import datetime
 from typing import Annotated, Literal
@@ -36,6 +38,61 @@ CustomArgs = Annotated[str | None, AfterValidator(_validate_custom_args)]
 
 VideoTargetCodec = Literal["av1", "hevc"]
 ImageTargetFormat = Literal["jxl", "heic", "avif"]
+OutputMode = Literal["upload", "local"]
+
+ALLOWED_ASSET_TYPES = ("IMAGE", "VIDEO")
+ALLOWED_IMAGE_FORMATS = ("jpg", "png", "webp", "heic", "avif", "tiff", "gif", "bmp")
+_VIDEO_AUDIO_BITRATE_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([kKmMgG]?)$")
+
+
+def _check_allow_list(
+    value: str, allowed: tuple[str, ...], *, allow_empty: bool = False
+) -> str:
+    if allow_empty and value == "":
+        return value
+    if any(token not in allowed for token in value.split(",")):
+        raise ValueError(f"must be a comma-separated list of: {', '.join(allowed)}")
+    return value
+
+
+def _check_asset_types(value: str) -> str:
+    return _check_allow_list(value, ALLOWED_ASSET_TYPES)
+
+
+def _check_image_formats(value: str) -> str:
+    return _check_allow_list(value, ALLOWED_IMAGE_FORMATS, allow_empty=True)
+
+
+def _check_video_audio_bitrate(value: str) -> str:
+    value = value.strip()
+    match = _VIDEO_AUDIO_BITRATE_RE.fullmatch(value)
+    if match is None or not any(ch in "123456789" for ch in match.group(1)):
+        raise ValueError("must be a positive bitrate such as 64k or 128k")
+    return value
+
+
+def _check_local_output_dir(value: str) -> str:
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError("must not contain control characters")
+    candidate = value.strip()
+    if not candidate:
+        raise ValueError("must be a non-empty absolute path")
+    if not os.path.isabs(candidate):
+        raise ValueError("must be an absolute path")
+    return candidate
+
+
+def validate_effective_local_output(
+    output_mode: str, local_output_dir: str | None
+) -> None:
+    if output_mode == "local":
+        _check_local_output_dir(local_output_dir or "")
+
+
+AssetTypes = Annotated[str, AfterValidator(_check_asset_types)]
+ImageFormatList = Annotated[str, AfterValidator(_check_image_formats)]
+VideoAudioBitrate = Annotated[str, AfterValidator(_check_video_audio_bitrate)]
+LocalOutputDir = Annotated[str, AfterValidator(_check_local_output_dir)]
 
 
 def _check_x265_preset(value: str) -> str:
@@ -48,7 +105,12 @@ X265Preset = Annotated[str, AfterValidator(_check_x265_preset)]
 
 
 def _check_video_codec_list(value: str) -> str:
-    unknown = {c for c in value.split(",") if c} - set(SOURCE_VIDEO_CODECS)
+    tokens = value.split(",")
+    if any(not token for token in tokens):
+        raise ValueError(
+            f"must be a comma-separated list of: {', '.join(SOURCE_VIDEO_CODECS)}"
+        )
+    unknown = set(tokens) - set(SOURCE_VIDEO_CODECS)
     if unknown:
         raise ValueError(f"unknown video codec(s): {', '.join(sorted(unknown))}")
     return value
@@ -155,10 +217,10 @@ class SettingsUpdate(BaseModel):
     immich_api_base: str | None = None
     immich_api_key: str | None = None
     immich_allow_insecure_ssl: bool | None = None
-    asset_types: str | None = None
+    asset_types: AssetTypes | None = None
     include_archived: bool | None = None
     include_deleted: bool | None = None
-    convert_image_formats: str | None = None
+    convert_image_formats: ImageFormatList | None = None
     image_target_format: ImageTargetFormat | None = None
     image_distance: float | None = Field(default=None, ge=0, le=25)
     image_distance_retry: float | None = Field(default=None, ge=0, le=25)
@@ -172,7 +234,7 @@ class SettingsUpdate(BaseModel):
     video_crf: int | None = Field(default=None, ge=0, le=63)
     video_preset: int | None = Field(default=None, ge=0, le=13)
     video_max_dimension: int | None = Field(default=None, ge=0)
-    video_audio_bitrate: str | None = None
+    video_audio_bitrate: VideoAudioBitrate | None = None
     video_crf_retry: int | None = Field(default=None, ge=0, le=63)
     video_crf_hevc: int | None = Field(default=None, ge=0, le=51)
     video_crf_hevc_retry: int | None = Field(default=None, ge=0, le=51)
@@ -182,8 +244,8 @@ class SettingsUpdate(BaseModel):
     accept_retry_output: bool | None = None
     allow_larger: bool | None = None
     concurrency: int | None = Field(default=None, ge=1, le=32)
-    output_mode: str | None = None
-    local_output_dir: str | None = None
+    output_mode: OutputMode | None = None
+    local_output_dir: LocalOutputDir | None = None
     local_keep_originals: bool | None = None
     upload_external_assets: bool | None = None
     image_cjxl_args: CustomArgs = None
@@ -252,7 +314,7 @@ class RunCreate(BaseModel):
 
     asset_ids: list[str] | None = None
 
-    asset_types: str | None = None
+    asset_types: AssetTypes | None = None
     album_id: str | None = None
     include_archived: bool | None = None
     include_deleted: bool | None = None
@@ -263,7 +325,7 @@ class RunCreate(BaseModel):
 
     dry_run: bool = True
 
-    convert_image_formats: str | None = None
+    convert_image_formats: ImageFormatList | None = None
     image_target_format: ImageTargetFormat | None = None
     image_distance: float | None = Field(default=None, ge=0, le=25)
     image_distance_retry: float | None = Field(default=None, ge=0, le=25)
@@ -277,7 +339,7 @@ class RunCreate(BaseModel):
     video_crf: int | None = Field(default=None, ge=0, le=63)
     video_preset: int | None = Field(default=None, ge=0, le=13)
     video_max_dimension: int | None = Field(default=None, ge=0)
-    video_audio_bitrate: str | None = None
+    video_audio_bitrate: VideoAudioBitrate | None = None
     video_crf_retry: int | None = Field(default=None, ge=0, le=63)
     video_crf_hevc: int | None = Field(default=None, ge=0, le=51)
     video_crf_hevc_retry: int | None = Field(default=None, ge=0, le=51)
@@ -287,8 +349,8 @@ class RunCreate(BaseModel):
     accept_retry_output: bool | None = None
     allow_larger: bool | None = None
     concurrency: int | None = Field(default=None, ge=1, le=32)
-    output_mode: str | None = None
-    local_output_dir: str | None = None
+    output_mode: OutputMode | None = None
+    local_output_dir: LocalOutputDir | None = None
     local_keep_originals: bool | None = None
     upload_external_assets: bool | None = None
     image_cjxl_args: CustomArgs = None

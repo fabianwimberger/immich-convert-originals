@@ -228,12 +228,17 @@ async def list_assets(
 ):
     try:
         if album_id:
-            all_assets = await asyncio.to_thread(client.get_album_assets, album_id)
+            all_assets = await asyncio.to_thread(
+                client.get_album_assets,
+                album_id,
+                asset_type=asset_type,
+                with_archived=include_archived,
+                with_deleted=include_deleted,
+                original_filename=original_filename,
+                taken_after=taken_after,
+                taken_before=taken_before,
+            )
             filtered = [a for a in all_assets if a.type == asset_type]
-            if taken_after:
-                filtered = [a for a in filtered if a.file_created_at >= taken_after]
-            if taken_before:
-                filtered = [a for a in filtered if a.file_created_at <= taken_before]
             start = (page - 1) * size
             page_assets = filtered[start : start + size]
             has_more = start + size < len(filtered)
@@ -262,8 +267,11 @@ async def list_assets(
         raise HTTPException(status_code=502, detail=str(e)) from e
 
     return AssetListResponse(
-        # Hidden assets are live photo videos, which runs never convert.
-        items=[_to_item(a) for a in page_assets if a.visibility != "hidden"],
+        # Hidden assets are live photo videos, which runs never convert;
+        # locked assets are never touched.
+        items=[
+            _to_item(a) for a in page_assets if a.visibility not in ("hidden", "locked")
+        ],
         page=page,
         size=size,
         has_more=has_more,

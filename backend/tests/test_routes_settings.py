@@ -2,6 +2,10 @@
 
 import pytest
 import responses
+from sqlalchemy import select
+
+from app.database import AsyncSessionLocal
+from app.models.settings import Settings
 
 
 class TestHealth:
@@ -127,6 +131,129 @@ class TestUpdateSettings:
         assert data["output_mode"] == "local"
         assert data["local_output_dir"] == "/data/converted"
         assert data["local_keep_originals"] is True
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"output_mode": "ftp"},
+            {"output_mode": ""},
+            {"local_output_dir": ""},
+            {"local_output_dir": "   "},
+            {"local_output_dir": "relative/path"},
+            {"local_output_dir": "/data/\x00converted"},
+            {"output_mode": "local", "local_output_dir": ""},
+            {"output_mode": "local", "local_output_dir": "relative/path"},
+        ],
+    )
+    async def test_invalid_output_settings_rejected(self, client, payload):
+        resp = await client.put("/api/settings", json=payload)
+        assert resp.status_code == 422
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"output_mode": "upload"},
+            {"output_mode": "local"},
+            {"output_mode": "local", "local_output_dir": "/data/converted"},
+            {"local_output_dir": "/data/converted"},
+            {"asset_types": "IMAGE"},
+            {"asset_types": "VIDEO"},
+            {"asset_types": "VIDEO,IMAGE"},
+            {"convert_image_formats": ""},
+            {"convert_image_formats": "jpg,png"},
+            {"convert_image_formats": "heic,jpg"},
+            {"video_audio_bitrate": "128k"},
+            {"video_audio_bitrate": " 128k "},
+            {"video_audio_bitrate": "1.5M"},
+            {"video_audio_bitrate": "64000"},
+        ],
+    )
+    async def test_valid_output_and_format_settings_accepted(self, client, payload):
+        resp = await client.put("/api/settings", json=payload)
+        assert resp.status_code == 200
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"asset_types": "AUDIO"},
+            {"asset_types": "IMAGE,AUDIO"},
+            {"asset_types": "image"},
+            {"asset_types": ""},
+            {"asset_types": "IMAGE,"},
+            {"asset_types": " IMAGE"},
+            {"convert_image_formats": "jpg,exe"},
+            {"convert_image_formats": "JPG"},
+            {"convert_image_formats": "jpg,png,"},
+            {"convert_image_formats": "jpg, png"},
+            {"convert_image_formats": " "},
+            {"video_audio_bitrate": ""},
+            {"video_audio_bitrate": "abc"},
+            {"video_audio_bitrate": "64 k"},
+            {"video_audio_bitrate": "-64k"},
+            {"video_audio_bitrate": "0"},
+            {"video_audio_bitrate": "128k; rm -rf /"},
+            {"video_audio_bitrate": "64kb"},
+        ],
+    )
+    async def test_invalid_format_and_bitrate_settings_rejected(self, client, payload):
+        resp = await client.put("/api/settings", json=payload)
+        assert resp.status_code == 422
+
+    async def test_video_audio_bitrate_is_trimmed(self, client):
+        resp = await client.put("/api/settings", json={"video_audio_bitrate": " 128k "})
+        assert resp.status_code == 200
+        data = (await client.get("/api/settings")).json()
+        assert data["video_audio_bitrate"] == "128k"
+
+    async def test_explicit_null_leaves_validated_settings_unchanged(self, client):
+        updated = await client.put(
+            "/api/settings",
+            json={
+                "asset_types": "VIDEO",
+                "convert_image_formats": "jpg,heic",
+                "video_audio_bitrate": "128k",
+                "output_mode": "local",
+                "local_output_dir": "/data/converted",
+            },
+        )
+        assert updated.status_code == 200
+        resp = await client.put(
+            "/api/settings",
+            json={
+                "asset_types": None,
+                "convert_image_formats": None,
+                "video_audio_bitrate": None,
+                "output_mode": None,
+                "local_output_dir": None,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["asset_types"] == "VIDEO"
+        assert data["convert_image_formats"] == "jpg,heic"
+        assert data["video_audio_bitrate"] == "128k"
+        assert data["output_mode"] == "local"
+        assert data["local_output_dir"] == "/data/converted"
+
+    async def test_local_mode_rejected_with_empty_legacy_dir(self, client):
+        async with AsyncSessionLocal() as db:
+            row = (
+                await db.execute(select(Settings).where(Settings.id == 1))
+            ).scalar_one()
+            row.local_output_dir = ""
+            row.output_mode = "upload"
+            await db.commit()
+        resp = await client.put("/api/settings", json={"output_mode": "local"})
+        assert resp.status_code == 422
+        data = (await client.get("/api/settings")).json()
+        assert data["output_mode"] == "upload"
+        assert data["local_output_dir"] == ""
+
+        fixed = await client.put(
+            "/api/settings", json={"output_mode": "local", "local_output_dir": "/data"}
+        )
+        assert fixed.status_code == 200
+        assert fixed.json()["output_mode"] == "local"
 
     async def test_custom_args_persist(self, client):
         resp = await client.put(
@@ -582,6 +709,9 @@ class TestVideoCodecSettings:
             {"video_crf_hevc": 52},
             {"video_crf_hevc_retry": -1},
             {"convert_video_codecs": "h264,divx"},
+            {"convert_video_codecs": "h264,"},
+            {"convert_video_codecs": ",,"},
+            {"convert_video_codecs": ""},
         ],
     )
     async def test_invalid_values_rejected(self, client, payload):

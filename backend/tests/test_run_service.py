@@ -2,6 +2,8 @@
 
 import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +31,7 @@ class FakeClient:
     search_pages: dict[str, list[list[Asset]]] = field(default_factory=dict)
     search_kwargs: list[dict[str, Any]] = field(default_factory=list)
     album_assets: list[Asset] = field(default_factory=list)
+    album_kwargs: list[dict[str, Any]] = field(default_factory=list)
     by_id: dict[str, Asset] = field(default_factory=dict)
     download_calls: int = 0
     upload_calls: int = 0
@@ -40,6 +43,7 @@ class FakeClient:
     download_errors: dict[str, str] = field(default_factory=dict)
     linked_video_id: str | None = None
     current_user_id: str | None = "current-user"
+    get_asset_full_calls: list[str] = field(default_factory=list)
 
     def download_original(self, asset_id: str, output_path: str):
         self.download_calls += 1
@@ -67,6 +71,7 @@ class FakeClient:
         return self.verify_result
 
     def get_asset_full(self, asset_id: str):
+        self.get_asset_full_calls.append(asset_id)
         return self.by_id.get(asset_id)
 
     def get_current_user_id(self):
@@ -80,7 +85,8 @@ class FakeClient:
         self.search_kwargs.append({"asset_type": asset_type, **kwargs})
         return [a for page in self.search_pages.get(asset_type, []) for a in page]
 
-    def get_album_assets(self, album_id: str):
+    def get_album_assets(self, album_id: str, **kwargs: Any):
+        self.album_kwargs.append({"album_id": album_id, **kwargs})
         return self.album_assets
 
 
@@ -194,6 +200,51 @@ class TestLocalOutputPaths:
         asset = _make_asset(file_name="photo.jpg", created_at="2024-03-09T12:00:00Z")
         path = run_service._local_original_path("/out", asset)
         assert path == "/out/2024/03/originals/photo.jpg"
+
+    def test_reserve_paths_disambiguates_existing_file(self, tmp_path):
+        local_dir = tmp_path / "output"
+        asset = _make_asset(file_name="photo.jpg", created_at="2024-03-09T12:00:00Z")
+        existing = local_dir / "2024" / "03" / "photo.jxl"
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b"keep")
+
+        dest, original, video = run_service._reserve_local_output_paths(
+            str(local_dir),
+            asset,
+            "jxl",
+            include_original=True,
+            video_extension=".mp4",
+        )
+
+        assert dest == str(local_dir / "2024" / "03" / "photo-2.jxl")
+        assert original == str(local_dir / "2024" / "03" / "originals" / "photo-2.jpg")
+        assert video == str(local_dir / "2024" / "03" / "photo-2.mp4")
+        assert existing.read_bytes() == b"keep"
+
+    def test_reserve_paths_is_race_safe_across_threads(self, tmp_path):
+        local_dir = tmp_path / "output"
+        asset = _make_asset(file_name="photo.jpg", created_at="2024-03-09T12:00:00Z")
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(
+                pool.map(
+                    lambda _: run_service._reserve_local_output_paths(
+                        str(local_dir),
+                        asset,
+                        "jxl",
+                        include_original=True,
+                        video_extension=".mp4",
+                    ),
+                    range(8),
+                )
+            )
+
+        dests = {dest for dest, _, _ in results}
+        originals = {original for _, original, _ in results}
+        videos = {video for _, _, video in results}
+        suffix_names = ("photo.jxl",) + tuple(f"photo-{n}.jxl" for n in range(2, 9))
+        assert dests == {str(local_dir / "2024" / "03" / name) for name in suffix_names}
+        assert len(originals) == 8
+        assert len(videos) == 8
 
 
 class TestPathSafety:
@@ -735,6 +786,96 @@ class TestProcessAssetSyncImages:
 
         result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
         assert result["status"] == "skipped"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
+
+    def test_output_larger_without_retry_is_skipped_with_no_bytes(
+        self, tmp_path, monkeypatch
+    ):
+        asset = _make_asset()
+        client = FakeClient()
+        calls = []
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            calls.append(distance)
+            return TranscodeResult(True, inp, out, 1000, 1500, "jpg")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+        cfg = {**BASE_CFG, "enable_retry": False}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(tmp_path))
+
+        assert result["status"] == "skipped"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
+        assert calls == [BASE_CFG["image_distance"]]
+
+    def test_output_larger_retry_failure_is_skipped_with_no_bytes(
+        self, tmp_path, monkeypatch
+    ):
+        asset = _make_asset()
+        client = FakeClient()
+        calls = []
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            calls.append(distance)
+            if len(calls) == 1:
+                return TranscodeResult(True, inp, out, 1000, 1500, "jpg")
+            return TranscodeResult(False, inp, out, 1000, 0, "jpg", "retry failed")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
+
+        assert result["status"] == "skipped"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
+        assert calls == [BASE_CFG["image_distance"], BASE_CFG["image_distance_retry"]]
+
+    def test_allow_larger_keeps_first_larger_result(self, tmp_path, monkeypatch):
+        asset = _make_asset()
+        client = FakeClient()
+        calls = []
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            calls.append(distance)
+            return TranscodeResult(True, inp, out, 1000, 1500, "jpg")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+        cfg = {**BASE_CFG, "allow_larger": True}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(tmp_path))
+
+        assert result["status"] == "success"
+        assert (result["input_bytes"], result["output_bytes"]) == (1000, 1500)
+        assert calls == [BASE_CFG["image_distance"]]
+
+    def test_accept_retry_output_keeps_larger_retry_result(self, tmp_path, monkeypatch):
+        asset = _make_asset()
+        client = FakeClient()
+        calls = []
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            calls.append(distance)
+            return TranscodeResult(True, inp, out, 1000, 1500, "jpg")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+        cfg = {**BASE_CFG, "accept_retry_output": True}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(tmp_path))
+
+        assert result["status"] == "success"
+        assert (result["input_bytes"], result["output_bytes"]) == (1000, 1500)
+        assert calls == [BASE_CFG["image_distance"], BASE_CFG["image_distance_retry"]]
 
     def test_upload_failure(self, tmp_path, monkeypatch):
         asset = _make_asset()
@@ -757,6 +898,7 @@ class TestProcessAssetSyncImages:
 
         result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
         assert result["status"] == "failed_upload"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
 
     def test_copy_failure_deletes_new_asset(self, tmp_path, monkeypatch):
         asset = _make_asset()
@@ -780,6 +922,7 @@ class TestProcessAssetSyncImages:
         result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
         assert result["status"] == "failed_copy"
         assert client.deleted_ids == ["new-id"]
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
 
     def test_verification_failure_deletes_new_asset(self, tmp_path, monkeypatch):
         asset = _make_asset()
@@ -803,6 +946,7 @@ class TestProcessAssetSyncImages:
         result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
         assert result["status"] == "failed_verification"
         assert client.deleted_ids == ["new-id"]
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
 
     def test_delete_original_failure_is_partial_success(self, tmp_path, monkeypatch):
         asset = _make_asset()
@@ -825,6 +969,7 @@ class TestProcessAssetSyncImages:
 
         result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
         assert result["status"] == "partial_success"
+        assert (result["input_bytes"], result["output_bytes"]) == (1000, 500)
 
     def test_transcode_failure(self, tmp_path, monkeypatch):
         asset = _make_asset()
@@ -1007,6 +1152,171 @@ class TestProcessAssetSyncLocalMode:
         dest = local_dir / "2023" / "06" / "photo.jxl"
         assert dest.exists()
         assert dest.read_bytes() == b"x" * 500
+
+    def _patch_unique_transcode(self, monkeypatch):
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(os.path.basename(inp).encode())
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+    def test_duplicate_names_get_suffix_and_both_outputs_are_kept(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+        self._patch_unique_transcode(monkeypatch)
+        first = _make_asset(
+            asset_id="a1",
+            file_name="IMG_0001.JPG",
+            created_at="2023-06-15T00:00:00Z",
+        )
+        second = _make_asset(
+            asset_id="a2",
+            file_name="IMG_0001.HEIC",
+            mime_type="image/heic",
+            created_at="2023-06-15T00:00:00Z",
+        )
+
+        first_result = run_service._process_asset_sync(
+            first, FakeClient(), cfg, str(work_dir)
+        )
+        second_result = run_service._process_asset_sync(
+            second, FakeClient(), cfg, str(work_dir)
+        )
+
+        assert first_result["status"] == "saved_local"
+        assert second_result["status"] == "saved_local"
+        month = local_dir / "2023" / "06"
+        assert (month / "IMG_0001.jxl").read_bytes() == b"a1.bin"
+        assert (month / "IMG_0001-2.jxl").read_bytes() == b"a2.bin"
+
+    def test_preexisting_output_is_not_overwritten(self, tmp_path, monkeypatch):
+        local_dir = tmp_path / "output"
+        existing = local_dir / "2023" / "06" / "photo.jxl"
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b"existing")
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        asset = _make_asset(file_name="photo.jpg", created_at="2023-06-15T00:00:00Z")
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+        self._patch_transcode(monkeypatch)
+
+        result = run_service._process_asset_sync(
+            asset, FakeClient(), cfg, str(work_dir)
+        )
+
+        assert result["status"] == "saved_local"
+        assert existing.read_bytes() == b"existing"
+        assert (local_dir / "2023" / "06" / "photo-2.jxl").read_bytes() == b"x" * 500
+
+    def test_concurrent_duplicate_names_do_not_overwrite(self, tmp_path, monkeypatch):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+        barrier = threading.Barrier(2)
+
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(os.path.basename(inp).encode())
+            barrier.wait(timeout=5)
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+        assets = [
+            _make_asset("a1", "IMG_0001.JPG", created_at="2023-06-15T00:00:00Z"),
+            _make_asset(
+                "a2",
+                "IMG_0001.HEIC",
+                mime_type="image/heic",
+                created_at="2023-06-15T00:00:00Z",
+            ),
+        ]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(
+                    lambda asset: run_service._process_asset_sync(
+                        asset, FakeClient(), cfg, str(work_dir)
+                    ),
+                    assets,
+                )
+            )
+
+        assert [result["status"] for result in results] == [
+            "saved_local",
+            "saved_local",
+        ]
+        month = local_dir / "2023" / "06"
+        outputs = [path for path in month.iterdir() if path.is_file()]
+        assert {path.name for path in outputs} == {
+            "IMG_0001.jxl",
+            "IMG_0001-2.jxl",
+        }
+        assert {path.read_bytes() for path in outputs} == {b"a1.bin", b"a2.bin"}
+
+    def test_keep_originals_duplicate_names_do_not_overwrite(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {
+            **BASE_CFG,
+            "output_mode": "local",
+            "local_output_dir": str(local_dir),
+            "local_keep_originals": True,
+        }
+        self._patch_unique_transcode(monkeypatch)
+        first = _make_asset(
+            asset_id="a1",
+            file_name="IMG_0001.JPG",
+            created_at="2023-06-15T00:00:00Z",
+        )
+        second = _make_asset(
+            asset_id="a2",
+            file_name="IMG_0001.JPG",
+            created_at="2023-06-15T00:00:00Z",
+        )
+
+        first_result = run_service._process_asset_sync(
+            first, FakeClient(download_result=(1000, None)), cfg, str(work_dir)
+        )
+        second_result = run_service._process_asset_sync(
+            second, FakeClient(download_result=(1100, None)), cfg, str(work_dir)
+        )
+
+        assert first_result["status"] == "saved_local"
+        assert second_result["status"] == "saved_local"
+        month = local_dir / "2023" / "06"
+        originals = month / "originals"
+        assert (month / "IMG_0001.jxl").read_bytes() == b"a1.bin"
+        assert (month / "IMG_0001-2.jxl").read_bytes() == b"a2.bin"
+        assert (originals / "IMG_0001.JPG").stat().st_size == 1000
+        assert (originals / "IMG_0001-2.JPG").stat().st_size == 1100
 
     def test_keep_originals_copies_source_alongside(self, tmp_path, monkeypatch):
         local_dir = tmp_path / "output"
@@ -1195,6 +1505,52 @@ class TestProcessAssetSyncLivePhotos:
         assert result["error"] == "exiftool not found"
         assert client.upload_calls == 0
 
+    def test_local_mode_duplicate_live_photo_names_do_not_overwrite(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+        self._patch_transcode(monkeypatch, {})
+        first = _make_asset(
+            "a1",
+            "IMG_1.HEIC",
+            mime_type="image/heic",
+            created_at="2023-06-15T00:00:00Z",
+            live_photo_video_id="video-1",
+        )
+        second = _make_asset(
+            "a2",
+            "IMG_1.HEIC",
+            mime_type="image/heic",
+            created_at="2023-06-15T00:00:00Z",
+            live_photo_video_id="video-2",
+        )
+        first_client = FakeClient(
+            by_id={"video-1": _make_asset("video-1", "IMG_1.mp4", asset_type="VIDEO")},
+            download_result=(1000, None),
+        )
+        second_client = FakeClient(
+            by_id={"video-2": _make_asset("video-2", "IMG_1.mp4", asset_type="VIDEO")},
+            download_result=(1100, None),
+        )
+
+        first_result = run_service._process_asset_sync(
+            first, first_client, cfg, str(work_dir)
+        )
+        second_result = run_service._process_asset_sync(
+            second, second_client, cfg, str(work_dir)
+        )
+
+        assert first_result["status"] == "saved_local"
+        assert second_result["status"] == "saved_local"
+        month = local_dir / "2023" / "06"
+        assert (month / "IMG_1.jxl").exists()
+        assert (month / "IMG_1-2.jxl").exists()
+        assert (month / "IMG_1.mp4").read_bytes() == b"x" * 1000
+        assert (month / "IMG_1-2.mp4").read_bytes() == b"x" * 1100
+
     def test_local_mode_saves_the_video_next_to_the_still(self, tmp_path, monkeypatch):
         local_dir = tmp_path / "output"
         work_dir = tmp_path / "work"
@@ -1232,6 +1588,8 @@ class TestProcessAssetSyncLivePhotos:
 
         assert result["status"] == "failed_download"
         assert result["error"] == "Live photo video not found"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
+        assert not (tmp_path / "output").exists()
 
 
 class TestProcessAssetSyncLivePhotoVideoConversion:
@@ -1397,6 +1755,7 @@ class TestProcessAssetSyncLivePhotoVideoConversion:
 
         assert result["status"] == "failed_upload"
         assert client.deleted_ids == ["new-video"]
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
 
     def test_unlinked_new_still_removes_both_uploads_and_keeps_the_original(
         self, tmp_path, monkeypatch
@@ -1408,6 +1767,7 @@ class TestProcessAssetSyncLivePhotoVideoConversion:
 
         assert result["status"] == "failed_verification"
         assert client.deleted_ids == ["new-video", "new-id"]
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
 
     def test_dry_run_previews_both_sizes_without_uploading(self, tmp_path, monkeypatch):
         asset, client, _ = self._setup(monkeypatch)
@@ -1432,7 +1792,37 @@ class TestProcessAssetSyncLivePhotoVideoConversion:
         assert result["status"] == "saved_local"
         saved = sorted(p.name for p in (local_dir / "2023" / "01").iterdir())
         assert saved == ["IMG_1.jxl", "IMG_1.mp4"]
+        assert (result["input_bytes"], result["output_bytes"]) == (2000, 800)
         assert client.upload_calls == 0
+
+    def test_local_mode_looks_up_kept_video_once(self, tmp_path, monkeypatch):
+        asset, client, _ = self._setup(monkeypatch, video_error="Already AV1")
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {**self.CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(work_dir))
+
+        assert result["status"] == "saved_local"
+        assert (local_dir / "2023" / "01" / "IMG_1.MOV").exists()
+        assert client.get_asset_full_calls.count("video-1") == 1
+
+    def test_local_mode_missing_video_creates_no_output(self, tmp_path, monkeypatch):
+        asset, client, _ = self._setup(monkeypatch)
+        del client.by_id["video-1"]
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {**self.CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(work_dir))
+
+        assert result["status"] == "failed_download"
+        assert result["error"] == "Live photo video not found"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
+        assert not local_dir.exists()
+        assert client.get_asset_full_calls.count("video-1") == 1
 
 
 class TestProcessAssetSyncVideos:
@@ -1539,6 +1929,24 @@ class TestProcessAssetSyncVideos:
 
         assert result["status"] == "success"
         assert seen == [["-svtav1-params", "film-grain=8"]] * 2
+
+    def test_video_larger_output_skip_records_no_bytes(self, tmp_path, monkeypatch):
+        asset = _make_asset(
+            asset_type="VIDEO", file_name="clip.mp4", mime_type="video/mp4"
+        )
+        client = FakeClient()
+        monkeypatch.setattr(
+            run_service,
+            "transcode_video",
+            lambda inp, out, **_: TranscodeResult(True, inp, out, 1000, 1500, "h264"),
+        )
+        monkeypatch.setattr(run_service, "validate_video_output", lambda path: True)
+        cfg = {**BASE_CFG, "enable_retry": False}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(tmp_path))
+
+        assert result["status"] == "skipped"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
 
     def test_missing_custom_args_keys_pass_no_extra_args(self, tmp_path, monkeypatch):
         """A config_snapshot from before these settings existed has no keys."""
@@ -1767,21 +2175,68 @@ class TestResolveAssets:
             for atype in ("IMAGE", "VIDEO")
         ]
 
-    async def test_album_based_filters_by_type_and_date(self):
+    async def test_album_delegates_date_filters_to_immich(self):
+        # Immich filters by takenAt (EXIF), which can differ from
+        # fileCreatedAt and uses a different timezone/date-only spelling.
         a1 = _make_asset("a1", created_at="2023-01-01T00:00:00Z")
-        a2 = _make_asset("a2", created_at="2023-06-01T00:00:00Z", file_name="b.jpg")
-        video = _make_asset("v1", asset_type="VIDEO", file_name="c.mp4")
-        client = FakeClient(album_assets=[a1, a2, video])
+        a2 = _make_asset(
+            "a2", created_at="2023-03-01T00:00:00+02:00", file_name="b.jpg"
+        )
+        a3 = _make_asset("a3", created_at="2023-07-01", file_name="c.jpg")
+        locked = _make_asset("locked", visibility="locked", file_name="d.jpg")
+        video = _make_asset("v1", asset_type="VIDEO", file_name="e.mp4")
+        client = FakeClient(album_assets=[a1, a2, a3, locked, video])
         cfg = {
             **BASE_CFG,
             "asset_ids": None,
             "asset_types": "IMAGE",
             "album_id": "album-1",
-            "taken_after": "2023-03-01T00:00:00Z",
+            "taken_after": "2023-03-01",
+            "taken_before": "2023-06-30T23:59:59.000Z",
+            "original_filename": "IMG",
+            "include_archived": True,
+            "include_deleted": False,
             "skip_done_filter": True,
         }
         result = await run_service._resolve_assets(client, cfg)
-        assert [a.id for a in result] == ["a2"]
+        assert [a.id for a in result] == ["a1", "a2", "a3"]
+        assert client.album_kwargs == [
+            {
+                "album_id": "album-1",
+                "asset_type": "IMAGE",
+                "with_archived": True,
+                "with_deleted": False,
+                "original_filename": "IMG",
+                "taken_after": "2023-03-01",
+                "taken_before": "2023-06-30T23:59:59.000Z",
+            }
+        ]
+
+    async def test_album_based_defaults_exclude_archived_and_deleted(self):
+        a1 = _make_asset("a1")
+        video = _make_asset("v1", asset_type="VIDEO", file_name="c.mp4")
+        client = FakeClient(album_assets=[a1, video])
+        cfg = {
+            **BASE_CFG,
+            "asset_ids": None,
+            "asset_types": "IMAGE,VIDEO",
+            "album_id": "album-1",
+            "skip_done_filter": True,
+        }
+        result = await run_service._resolve_assets(client, cfg)
+        assert [a.id for a in result] == ["a1", "v1"]
+        assert client.album_kwargs == [
+            {
+                "album_id": "album-1",
+                "asset_type": atype,
+                "with_archived": False,
+                "with_deleted": False,
+                "original_filename": None,
+                "taken_after": None,
+                "taken_before": None,
+            }
+            for atype in ("IMAGE", "VIDEO")
+        ]
 
     async def test_skips_assets_with_final_status(self):
         await init_db()
@@ -1903,6 +2358,142 @@ class TestExecuteRun:
         assert refreshed.success_count == 2
         assert {o.asset_id for o in outcomes} == {"run-a1", "run-a2"}
         assert all(o.status == "success" for o in outcomes)
+
+    async def test_larger_output_skip_does_not_distort_run_byte_totals(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("TEMP_DIR", str(tmp_path))
+        await init_db()
+        await self._configure_settings()
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(AssetOutcome))
+            await db.commit()
+
+        a1 = _make_asset("run-skip-1", file_name="one.jpg")
+        a2 = _make_asset("run-skip-2", file_name="two.jpg")
+        client = FakeClient(search_pages={"IMAGE": [[a1, a2], []], "VIDEO": [[]]})
+        monkeypatch.setattr(run_service, "ImmichClient", FakeClientFactory(client))
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            output = 1500 if "run-skip-1" in inp else 500
+            return TranscodeResult(True, inp, out, 1000, output, "jpg")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        cfg = {
+            **BASE_CFG,
+            "immich_api_base": "https://example.com/api/",
+            "immich_api_key": REDACTED_API_KEY,
+            "asset_ids": None,
+            "asset_types": "IMAGE",
+            "album_id": None,
+            "include_archived": False,
+            "include_deleted": False,
+            "taken_after": None,
+            "taken_before": None,
+            "original_filename": None,
+            "max_assets": None,
+            "concurrency": 2,
+        }
+
+        async with AsyncSessionLocal() as db:
+            run = Run(status="queued", config_snapshot=json.dumps(cfg))
+            db.add(run)
+            await db.commit()
+            await db.refresh(run)
+            run_id = run.id
+
+        await run_service.execute_run(run_id)
+
+        async with AsyncSessionLocal() as db:
+            refreshed = await db.get(Run, run_id)
+            outcomes_result = await db.execute(
+                select(AssetOutcome).where(AssetOutcome.run_id == run_id)
+            )
+            outcomes = {o.asset_id: o for o in outcomes_result.scalars().all()}
+
+        assert refreshed.status == "completed"
+        assert refreshed.success_count == 1
+        assert refreshed.skipped_count == 1
+        assert (refreshed.input_bytes, refreshed.output_bytes) == (1000, 500)
+        skipped = outcomes["run-skip-1"]
+        assert (skipped.input_bytes, skipped.output_bytes) == (0, 0)
+        converted = outcomes["run-skip-2"]
+        assert (converted.input_bytes, converted.output_bytes) == (1000, 500)
+
+    async def test_failed_asset_does_not_distort_run_byte_totals(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("TEMP_DIR", str(tmp_path))
+        await init_db()
+        await self._configure_settings()
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(AssetOutcome))
+            await db.commit()
+
+        a1 = _make_asset("run-fail-1", file_name="one.jpg")
+        a2 = _make_asset("run-fail-2", file_name="two.jpg")
+        client = FakeClient(
+            search_pages={"IMAGE": [[a1, a2], []], "VIDEO": [[]]},
+            upload_results={
+                "one.jxl": ("new-id", None),
+                "two.jxl": (None, "upload boom"),
+            },
+        )
+        monkeypatch.setattr(run_service, "ImmichClient", FakeClientFactory(client))
+        monkeypatch.setattr(
+            run_service,
+            "transcode",
+            lambda inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_: (
+                TranscodeResult(True, inp, out, 1000, 500, "jpg")
+            ),
+        )
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        cfg = {
+            **BASE_CFG,
+            "immich_api_base": "https://example.com/api/",
+            "immich_api_key": REDACTED_API_KEY,
+            "asset_ids": None,
+            "asset_types": "IMAGE",
+            "album_id": None,
+            "include_archived": False,
+            "include_deleted": False,
+            "taken_after": None,
+            "taken_before": None,
+            "original_filename": None,
+            "max_assets": None,
+            "concurrency": 2,
+        }
+
+        async with AsyncSessionLocal() as db:
+            run = Run(status="queued", config_snapshot=json.dumps(cfg))
+            db.add(run)
+            await db.commit()
+            await db.refresh(run)
+            run_id = run.id
+
+        await run_service.execute_run(run_id)
+
+        async with AsyncSessionLocal() as db:
+            refreshed = await db.get(Run, run_id)
+            outcomes_result = await db.execute(
+                select(AssetOutcome).where(AssetOutcome.run_id == run_id)
+            )
+            outcomes = {o.asset_id: o for o in outcomes_result.scalars().all()}
+
+        assert refreshed.status == "completed"
+        assert refreshed.success_count == 1
+        assert refreshed.failed_count == 1
+        assert (refreshed.input_bytes, refreshed.output_bytes) == (1000, 500)
+        failed = outcomes["run-fail-2"]
+        assert failed.status == "failed_upload"
+        assert (failed.input_bytes, failed.output_bytes) == (0, 0)
+        converted = outcomes["run-fail-1"]
+        assert (converted.input_bytes, converted.output_bytes) == (1000, 500)
 
     async def test_one_asset_exception_does_not_abort_run(self, tmp_path, monkeypatch):
         """An unexpected error in one asset's pipeline must not blow up the

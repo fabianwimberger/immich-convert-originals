@@ -35,8 +35,10 @@ const {
   apiKeyStateText,
   saveStatusForResponse,
   assetTypesOptionValue,
+  renderVideoCodecCheckboxes,
+  readVideoCodecCheckboxes,
 } = vm.runInContext(
-  `${fieldsSource}\n;({ SETTINGS_FIELDS, SETTINGS_NUMERIC_BOUNDS, SETTINGS_BOOLEAN_FIELDS, SETTINGS_STRING_FIELDS, SETTINGS_TAB_FIELDS, SETTINGS_FIELD_TAB, validateNumericSetting, validateCustomArgs, buildSettingsUpdate, fieldHint, mapServerValidationErrors, numericRangeLabel, normalizeApiBase, apiBaseChanged, apiBaseNoticeText, apiKeyStateText, saveStatusForResponse, assetTypesOptionValue });`,
+  `${fieldsSource}\n;({ SETTINGS_FIELDS, SETTINGS_NUMERIC_BOUNDS, SETTINGS_BOOLEAN_FIELDS, SETTINGS_STRING_FIELDS, SETTINGS_TAB_FIELDS, SETTINGS_FIELD_TAB, validateNumericSetting, validateCustomArgs, buildSettingsUpdate, fieldHint, mapServerValidationErrors, numericRangeLabel, normalizeApiBase, apiBaseChanged, apiBaseNoticeText, apiKeyStateText, saveStatusForResponse, assetTypesOptionValue, renderVideoCodecCheckboxes, readVideoCodecCheckboxes });`,
   sandbox
 );
 
@@ -208,7 +210,51 @@ test("local output directory is required only in local mode", () => {
   upload.local_output_dir = "";
   const valid = buildSettingsUpdate(saved, upload);
   assert.deepEqual(plain(valid.errors), {});
-  assert.equal(valid.payload.local_output_dir, "");
+  assert.deepEqual(plain(valid.payload), {});
+  assert.equal(valid.dirty, false);
+
+  const relative = draftFromSaved();
+  relative.output_mode = "local";
+  relative.local_output_dir = "relative/output";
+  const invalidRelative = buildSettingsUpdate(saved, relative);
+  assert.equal(
+    invalidRelative.errors.local_output_dir,
+    "Enter an absolute directory path."
+  );
+  assert.equal(invalidRelative.dirty, true);
+  assert.equal(invalidRelative.payload.output_mode, "local");
+  assert.equal(invalidRelative.payload.local_output_dir, undefined);
+
+  const absolute = draftFromSaved();
+  absolute.output_mode = "local";
+  absolute.local_output_dir = " /data/converted ";
+  const validAbsolute = buildSettingsUpdate(saved, absolute);
+  assert.deepEqual(plain(validAbsolute.errors), {});
+  assert.equal(validAbsolute.payload.output_mode, "local");
+  assert.equal(validAbsolute.payload.local_output_dir, "/data/converted");
+});
+
+test("video audio bitrate mirrors the backend safe syntax", () => {
+  for (const value of ["64k", "128k", "1M", "1.5M", "64000"]) {
+    const draft = draftFromSaved();
+    draft.video_audio_bitrate = value;
+    const result = buildSettingsUpdate(saved, draft);
+    assert.deepEqual(plain(result.errors), {}, value);
+    if (value !== saved.video_audio_bitrate) {
+      assert.equal(result.payload.video_audio_bitrate, value);
+    }
+  }
+  for (const value of ["", "abc", "64 k", "-64k", "0", "128k; rm"]) {
+    const draft = draftFromSaved();
+    draft.video_audio_bitrate = value;
+    const result = buildSettingsUpdate(saved, draft);
+    assert.equal(
+      result.errors.video_audio_bitrate,
+      "Enter a bitrate like 64k or 128k.",
+      value
+    );
+    assert.equal(result.payload.video_audio_bitrate, undefined, value);
+  }
 });
 
 test("API key is omitted when blank, replaced when typed, and cleared on request", () => {
@@ -259,6 +305,117 @@ test("allow-lists compare as sets and ignore the target video codec", () => {
   draft.convert_video_codecs = "h264,hevc";
   const changed = buildSettingsUpdate({ ...saved, video_target_codec: "hevc" }, draft);
   assert.equal(changed.payload.convert_video_codecs, "h264,hevc");
+});
+
+function codecCheckboxRoot(html) {
+  const boxes = new Map();
+  for (const match of html.matchAll(/<input\b[^>]*\bdata-codec="([^"]+)"[^>]*>/g)) {
+    const tag = match[0];
+    const source = tag.match(/\bdata-source-checked="(true|false)"/);
+    boxes.set(match[1], {
+      checked: /\schecked(?:\s|\/?>)/.test(tag),
+      disabled: /\bdisabled\b/.test(tag),
+      dataset: { codec: match[1], sourceChecked: source ? source[1] : undefined },
+    });
+  }
+  return {
+    boxes,
+    querySelector(selector) {
+      const value = /^#set-vcodec-(.+)$/.exec(selector)?.[1];
+      return value ? boxes.get(value) || null : null;
+    },
+  };
+}
+
+function switchVideoTarget(root, targetCodec) {
+  const selected = readVideoCodecCheckboxes(root, "set-vcodec");
+  return codecCheckboxRoot(
+    renderVideoCodecCheckboxes("set-vcodec", selected, targetCodec)
+  );
+}
+
+test("switching the video target preserves source codec selections", () => {
+  // AV1 -> HEVC -> AV1 after unchecking source HEVC must keep it unchecked
+  // and must not add HEVC or the temporary target back to the saved list.
+  let root = codecCheckboxRoot(
+    renderVideoCodecCheckboxes("set-vcodec", saved.convert_video_codecs, "av1")
+  );
+  assert.equal(root.boxes.get("av1").checked, true);
+  assert.equal(root.boxes.get("av1").disabled, true);
+  assert.equal(root.boxes.get("hevc").disabled, false);
+  root.boxes.get("hevc").checked = false;
+
+  root = switchVideoTarget(root, "hevc");
+  assert.equal(root.boxes.get("hevc").checked, true);
+  assert.equal(root.boxes.get("hevc").disabled, true);
+  assert.equal(root.boxes.get("hevc").dataset.sourceChecked, "false");
+  assert.equal(root.boxes.get("av1").checked, true);
+  assert.equal(root.boxes.get("av1").disabled, false);
+
+  let draft = draftFromSaved(saved);
+  draft.video_target_codec = "hevc";
+  draft.convert_video_codecs = readVideoCodecCheckboxes(root, "set-vcodec");
+  let result = buildSettingsUpdate(saved, draft);
+  assert.equal(result.dirty, true);
+  assert.deepEqual(plain(result.payload), { video_target_codec: "hevc" });
+  assert.equal(result.payload.convert_video_codecs, undefined);
+
+  root = switchVideoTarget(root, "av1");
+  assert.equal(root.boxes.get("hevc").checked, false);
+  assert.equal(root.boxes.get("hevc").disabled, false);
+  assert.equal(root.boxes.get("av1").checked, true);
+  assert.equal(root.boxes.get("av1").disabled, true);
+
+  draft = draftFromSaved(saved);
+  draft.convert_video_codecs = readVideoCodecCheckboxes(root, "set-vcodec");
+  result = buildSettingsUpdate(saved, draft);
+  assert.equal(result.dirty, true);
+  assert.deepEqual(plain(result.payload), {
+    convert_video_codecs: "h264,av1,vp9,vp8,mpeg4,mjpeg,prores,other",
+  });
+  assert.equal(result.payload.video_target_codec, undefined);
+  assert.equal(result.payload.convert_video_codecs.includes("hevc"), false);
+
+  // HEVC -> AV1 -> HEVC restores the original selection, including an
+  // originally unselected AV1 target, without a spurious payload.
+  const hevcSaved = {
+    ...saved,
+    video_target_codec: "hevc",
+    convert_video_codecs: "h264,hevc,vp9",
+  };
+  root = codecCheckboxRoot(
+    renderVideoCodecCheckboxes("set-vcodec", hevcSaved.convert_video_codecs, "hevc")
+  );
+  assert.equal(root.boxes.get("hevc").checked, true);
+  assert.equal(root.boxes.get("hevc").disabled, true);
+  assert.equal(root.boxes.get("av1").checked, false);
+
+  root = switchVideoTarget(root, "av1");
+  assert.equal(root.boxes.get("av1").checked, true);
+  assert.equal(root.boxes.get("av1").disabled, true);
+  assert.equal(root.boxes.get("av1").dataset.sourceChecked, "false");
+  assert.equal(root.boxes.get("hevc").checked, true);
+  assert.equal(root.boxes.get("hevc").disabled, false);
+
+  draft = draftFromSaved(hevcSaved);
+  draft.video_target_codec = "av1";
+  draft.convert_video_codecs = readVideoCodecCheckboxes(root, "set-vcodec");
+  result = buildSettingsUpdate(hevcSaved, draft);
+  assert.deepEqual(plain(result.payload), { video_target_codec: "av1" });
+  assert.equal(result.payload.convert_video_codecs, undefined);
+  assert.equal(result.payload.convert_video_codecs?.includes("av1") ?? false, false);
+
+  root = switchVideoTarget(root, "hevc");
+  assert.equal(root.boxes.get("hevc").checked, true);
+  assert.equal(root.boxes.get("hevc").disabled, true);
+  assert.equal(root.boxes.get("av1").checked, false);
+  assert.equal(root.boxes.get("av1").disabled, false);
+
+  draft = draftFromSaved(hevcSaved);
+  draft.convert_video_codecs = readVideoCodecCheckboxes(root, "set-vcodec");
+  result = buildSettingsUpdate(hevcSaved, draft);
+  assert.equal(result.dirty, false);
+  assert.deepEqual(plain(result.payload), {});
 });
 
 test("asset_types compares by allow-list set and selects the canonical option", () => {
@@ -347,7 +504,7 @@ test("live photo video conversion is visible in the main Videos section", () => 
   assert.doesNotMatch(advanced, /convert_live_photo_videos/);
   const field = videos.slice(liveStart, advancedStart);
   assert.match(field, /id="set-convert-live-photo-videos"/);
-  assert.match(field, /Convert live photo videos \$\{fieldDefault\("convert_live_photo_videos"\)\}/);
+  assert.match(field, /<span class="check__text">Convert live photo videos<\/span> \$\{fieldDefault\("convert_live_photo_videos"\)\}/);
   assert.match(field, /\$\{fieldHint\("convert_live_photo_videos"\)\}/);
 });
 
@@ -578,6 +735,8 @@ test("server 422 details map to field errors and tabs", () => {
 test("field hints show examples and accurate external-library wording", () => {
   assert.match(fieldHint("image_distance"), /Example: 1\.5 for noticeably smaller/);
   assert.match(fieldHint("video_crf"), /Example: 30 for near-lossless/);
+  assert.match(fieldHint("video_ffmpeg_args"), /-svtav1-params \(AV1\)/);
+  assert.match(fieldHint("video_ffmpeg_args"), /-x265-params \(HEVC\)/);
   assert.match(fieldHint("image_distance"), /id="hint-image_distance"/);
   assert.equal(SETTINGS_FIELDS.upload_external_assets.description.includes("move"), false);
   assert.match(
