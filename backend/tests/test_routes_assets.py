@@ -378,7 +378,8 @@ class TestThumbnail:
         assert resp.status_code == 200
         assert resp.content == b"fake-image-bytes"
         assert resp.headers["content-type"] == "image/jpeg"
-        assert resp.headers["cache-control"] == "public, max-age=86400, immutable"
+        assert resp.headers["cache-control"] == "private, no-store"
+        assert resp.headers["x-content-type-options"] == "nosniff"
 
     @responses.activate
     async def test_second_request_served_from_cache(self, client):
@@ -410,10 +411,10 @@ class TestThumbnail:
             )
             resp = await client.get(f"/api/assets/{asset_id}/thumbnail")
             assert resp.status_code == 200
-        assert set(assets_route._thumbnail_cache) == {"a2", "a3"}
+        assert {key[-1] for key in assets_route._thumbnail_cache} == {"a2", "a3"}
 
     @responses.activate
-    async def test_missing_content_type_defaults_to_jpeg(self, client):
+    async def test_missing_content_type_falls_back_to_octet_stream(self, client):
         await _configure_connection(client)
         responses.add(
             responses.GET,
@@ -423,7 +424,53 @@ class TestThumbnail:
         )
         resp = await client.get("/api/assets/a1/thumbnail")
         assert resp.status_code == 200
-        assert resp.headers["content-type"] == "image/jpeg"
+        assert resp.headers["content-type"] == "application/octet-stream"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    @responses.activate
+    async def test_unsafe_upstream_content_type_rejected(self, client):
+        await _configure_connection(client)
+        responses.add(
+            responses.GET,
+            "https://immich.example.com/api/assets/a1/thumbnail",
+            body=b"<script>alert(1)</script>",
+            content_type="text/html",
+        )
+        resp = await client.get("/api/assets/a1/thumbnail")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "application/octet-stream"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    @responses.activate
+    async def test_cache_is_scoped_to_the_configured_server(self, client):
+        await _configure_connection(client)
+        responses.add(
+            responses.GET,
+            "https://immich.example.com/api/assets/a1/thumbnail",
+            body=b"old-server",
+            content_type="image/jpeg",
+        )
+        responses.add(
+            responses.GET,
+            "https://other.example.com/api/assets/a1/thumbnail",
+            body=b"new-server",
+            content_type="image/png",
+        )
+        first = await client.get("/api/assets/a1/thumbnail")
+        assert first.content == b"old-server"
+
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://other.example.com/api/",
+                "immich_api_key": "key",
+            },
+        )
+        second = await client.get("/api/assets/a1/thumbnail")
+        assert second.content == b"new-server"
+        assert second.headers["content-type"] == "image/png"
+        assert len(responses.calls) == 2
+        assert len(assets_route._thumbnail_cache) == 2
 
     @responses.activate
     async def test_upstream_failure_returns_502(self, client):

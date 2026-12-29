@@ -467,7 +467,7 @@ class ImmichClient:
                 return None, None, f"Thumbnail failed: HTTP {response.status_code}"
             return (
                 response.content,
-                response.headers.get("content-type", "image/jpeg"),
+                response.headers.get("content-type"),
                 None,
             )
         except Exception as e:
