@@ -302,6 +302,20 @@ async def apply_preview(run_id: int, db: AsyncSession = Depends(get_db)):
         raise HTTPException(
             status_code=500, detail="Dry run configuration is unreadable"
         )
+    settings_row = await get_settings_row(db)
+    if not run_service.resolve_api_key(cfg, settings_row):
+        # Check before creating the run or the PreviewApplication row: a
+        # missing key (for example after changing the server URL) must not
+        # consume the preview.
+        raise HTTPException(
+            status_code=424,
+            detail=(
+                "Immich API key is not configured for this dry run's server; "
+                "set that API base URL and enter its API key on the Settings "
+                "page, or start a new dry run"
+            ),
+        )
+
     cfg["dry_run"] = False
     cfg["asset_ids"] = preview_ids
     cfg["immich_api_key"] = REDACTED_API_KEY

@@ -1,11 +1,14 @@
 """Tests for startup reconciliation of interrupted runs."""
 
+import json
+
 import pytest
 from sqlalchemy import delete, select
 
 from app.database import AsyncSessionLocal, init_db
 from app.models.run import Run
-from app.services.lifecycle import reconcile_interrupted_runs
+from app.security import REDACTED_API_KEY
+from app.services.lifecycle import reconcile_interrupted_runs, scrub_legacy_run_keys
 
 
 async def _make_run(db, status: str) -> int:
@@ -55,3 +58,65 @@ class TestReconcileInterruptedRuns:
 
         assert len(runs) == 1
         assert runs[0].status == "completed"
+
+
+@pytest.mark.asyncio
+class TestScrubLegacyRunKeys:
+    async def test_replaces_plaintext_keys_and_leaves_other_snapshots_alone(self):
+        await init_db()
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Run))
+            await db.commit()
+
+            legacy = Run(
+                status="completed",
+                config_snapshot=json.dumps(
+                    {
+                        "immich_api_base": "https://immich.example.com/api",
+                        "immich_api_key": "secret",
+                        "video_crf": 30,
+                    }
+                ),
+            )
+            redacted = Run(
+                status="completed",
+                config_snapshot=json.dumps(
+                    {
+                        "immich_api_base": "https://immich.example.com/api",
+                        "immich_api_key": REDACTED_API_KEY,
+                    }
+                ),
+            )
+            broken = Run(status="completed", config_snapshot="{not json")
+            missing = Run(
+                status="completed", config_snapshot=json.dumps({"video_crf": 33})
+            )
+            db.add_all([legacy, redacted, broken, missing])
+            await db.commit()
+            ids = {
+                "legacy": legacy.id,
+                "redacted": redacted.id,
+                "broken": broken.id,
+                "missing": missing.id,
+            }
+
+        await scrub_legacy_run_keys()
+
+        async with AsyncSessionLocal() as db:
+            assert (await db.get(Run, ids["legacy"])).config_snapshot == json.dumps(
+                {
+                    "immich_api_base": "https://immich.example.com/api",
+                    "immich_api_key": REDACTED_API_KEY,
+                    "video_crf": 30,
+                }
+            )
+            assert (await db.get(Run, ids["redacted"])).config_snapshot == json.dumps(
+                {
+                    "immich_api_base": "https://immich.example.com/api",
+                    "immich_api_key": REDACTED_API_KEY,
+                }
+            )
+            assert (await db.get(Run, ids["broken"])).config_snapshot == "{not json"
+            assert (await db.get(Run, ids["missing"])).config_snapshot == json.dumps(
+                {"video_crf": 33}
+            )

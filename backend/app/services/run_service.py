@@ -28,7 +28,7 @@ from app.database import AsyncSessionLocal
 from app.models.asset_outcome import FINAL_STATUSES, AssetOutcome
 from app.models.run import Run
 from app.models.settings import SETTINGS_ROW_ID, Settings
-from app.security import REDACTED_API_KEY, normalize_immich_api_base
+from app.security import normalize_immich_api_base
 from app.services.immich_client import Asset, ImmichClient
 from app.services.transcode import (
     has_motion_photo_tags,
@@ -139,8 +139,9 @@ def _safe_target_format(target_format: str) -> str:
 
 
 def _safe_extension(file_name: str, default: str) -> str:
-    name = _safe_original_file_name(file_name)
-    extension = os.path.splitext(name)[1]
+    if not isinstance(file_name, str):
+        return default
+    extension = os.path.splitext(file_name)[1]
     if extension and _SAFE_EXTENSION_RE.fullmatch(extension):
         return extension
     return default
@@ -154,7 +155,10 @@ def _assert_within(base_dir: str, path: str) -> str:
     except ValueError:
         inside = False
     if not inside or path_real == base_real:
-        raise ValueError("Unsafe path outside the intended directory")
+        raise ValueError(
+            "Unsafe path outside the intended directory "
+            "(symlinked output folders are not followed)"
+        )
     return path
 
 
@@ -176,8 +180,9 @@ def _local_output_dir_for_asset(local_output_dir: str, asset: Asset) -> str:
 
 
 def _local_output_path(local_output_dir: str, asset: Asset, target_format: str) -> str:
+    # target_format was validated by _safe_target_format before any pipeline
+    # calls this; the filename is what comes untrusted from Immich.
     filename = _safe_original_file_name(asset.original_file_name)
-    target_format = _safe_target_format(target_format)
     base_name = os.path.splitext(filename)[0]
     year, month = _asset_date_parts(asset)
     return _path_within(local_output_dir, year, month, f"{base_name}.{target_format}")
@@ -379,7 +384,6 @@ def _convert_live_photo_video(
         return None
     try:
         video_id = _validate_asset_id(video.id)
-        _safe_original_file_name(video.original_file_name)
     except ValueError as e:
         logger.warning("Keeping live photo video %s: %s", video.id, e)
         return None
@@ -422,7 +426,6 @@ def _process_asset_sync(
 
     try:
         asset_id = _validate_asset_id(asset.id)
-        file_name = _safe_original_file_name(asset.original_file_name)
         target_format = _safe_target_format(_get_target_format(asset, cfg))
         video_input_path = _path_within(work_dir, f"{asset_id}.video.bin")
         video_output_path = _path_within(work_dir, f"{asset_id}.video.mp4")
@@ -434,7 +437,10 @@ def _process_asset_sync(
     is_video = asset.type == "VIDEO"
     result["target_format"] = target_format
     dry_run = cfg["dry_run"]
-
+    output_mode = cfg.get("output_mode", "upload")
+    local_output_dir = cfg.get("local_output_dir", "")
+    dest_path: str | None = None
+    original_dest: str | None = None
     if not is_video:
         skip_reason = _should_skip_by_mime_type(asset, cfg)
         if skip_reason:
@@ -449,6 +455,19 @@ def _process_asset_sync(
         result["status"] = "skipped"
         result["error"] = skip_reason
         return result
+
+    if output_mode == "local":
+        # Validate local paths before downloading/transcoding: a bad filename
+        # or symlinked output folder should fail immediately, not after an
+        # expensive conversion.
+        try:
+            dest_path = _local_output_path(local_output_dir, asset, target_format)
+            if cfg.get("local_keep_originals"):
+                original_dest = _local_original_path(local_output_dir, asset)
+        except ValueError as e:
+            result["status"] = "failed_error"
+            result["error"] = str(e)
+            return result
 
     try:
         input_path = _path_within(work_dir, f"{asset_id}.bin")
@@ -580,28 +599,17 @@ def _process_asset_sync(
             result["status"] = "dry_run_preview"
             return result
 
-        if cfg.get("output_mode", "upload") == "local":
+        if output_mode == "local":
             # Convert-only: write to disk instead of touching Immich at all
             # -- no upload, no delete, original stays exactly as it was.
-            local_output_dir = cfg["local_output_dir"]
-            try:
-                dest_path = _local_output_path(local_output_dir, asset, target_format)
-                original_dest = (
-                    _local_original_path(local_output_dir, asset)
-                    if cfg.get("local_keep_originals")
-                    else None
+            assert dest_path is not None
+            video_dest = (
+                _assert_within(
+                    local_output_dir, os.path.splitext(dest_path)[0] + ".mp4"
                 )
-                video_dest = (
-                    _assert_within(
-                        local_output_dir, os.path.splitext(dest_path)[0] + ".mp4"
-                    )
-                    if converted_video
-                    else None
-                )
-            except ValueError as e:
-                result["status"] = "failed_error"
-                result["error"] = str(e)
-                return result
+                if converted_video
+                else None
+            )
             os.makedirs(os.path.dirname(dest_path), exist_ok=True)
             shutil.move(output_path, dest_path)
 
@@ -621,7 +629,7 @@ def _process_asset_sync(
             result["status"] = "saved_local"
             return result
 
-        base_name = os.path.splitext(file_name)[0]
+        base_name = os.path.splitext(asset.original_file_name)[0]
         new_filename = f"{base_name}.{target_format}"
         uploaded_ids: list[str] = []
         live_photo_video_id = asset.live_photo_video_id
@@ -892,18 +900,12 @@ async def _run_one_asset(
                 )
 
 
-async def _resolve_api_key(cfg: dict[str, Any]) -> str:
-    """New snapshots store only a placeholder; old snapshots may still carry
-    the key for backward compatibility. When resolving from Settings, only
-    use the key if Settings still points at the same server as the run."""
-    snapshot_key = cfg.get("immich_api_key") or ""
-    if snapshot_key and snapshot_key != REDACTED_API_KEY:
-        return snapshot_key
-    async with AsyncSessionLocal() as db:
-        result = await db.execute(
-            select(Settings).where(Settings.id == SETTINGS_ROW_ID)
-        )
-        row = result.scalar_one_or_none()
+def resolve_api_key(cfg: dict[str, Any], row: Settings | None) -> str:
+    """Return the stored key only if Settings still points at the run's server.
+
+    Run snapshots only carry REDACTED_API_KEY (startup scrubs legacy plaintext
+    keys); the real key is read from Settings when the run or apply starts.
+    """
     if row is None or not row.immich_api_key:
         return ""
     if normalize_immich_api_base(row.immich_api_base) != normalize_immich_api_base(
@@ -911,6 +913,15 @@ async def _resolve_api_key(cfg: dict[str, Any]) -> str:
     ):
         return ""
     return row.immich_api_key
+
+
+async def _resolve_api_key(cfg: dict[str, Any]) -> str:
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(Settings).where(Settings.id == SETTINGS_ROW_ID)
+        )
+        row = result.scalar_one_or_none()
+    return resolve_api_key(cfg, row)
 
 
 async def execute_run(run_id: int) -> None:
@@ -947,7 +958,9 @@ async def execute_run(run_id: int) -> None:
     await websocket_manager.broadcast({"type": "run_started", "run_id": run_id})
 
     temp_dir = os.environ.get("TEMP_DIR", "/app/temp")
-    work_dir = _path_within(temp_dir, f"run_{run_id}_{uuid.uuid4().hex[:8]}")
+    # run_id is an integer from the DB and the rest is generated here; no
+    # untrusted component to contain.
+    work_dir = os.path.join(temp_dir, f"run_{run_id}_{uuid.uuid4().hex[:8]}")
     os.makedirs(work_dir, exist_ok=True)
 
     error_message = None

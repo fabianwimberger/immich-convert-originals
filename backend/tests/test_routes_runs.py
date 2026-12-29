@@ -11,6 +11,7 @@ from datetime import datetime
 
 from app.database import AsyncSessionLocal
 from app.models.asset_outcome import AssetOutcome
+from app.models.preview_application import PreviewApplication
 from app.models.run import Run
 from app.security import REDACTED_API_KEY
 
@@ -447,6 +448,96 @@ class TestRetryFailed:
 
 
 class TestApplyPreview:
+    async def _completed_dry_run(self, client, base: str, key: str) -> int:
+        await client.put(
+            "/api/settings", json={"immich_api_base": base, "immich_api_key": key}
+        )
+        created = await client.post(
+            "/api/runs", json={"asset_types": "IMAGE", "dry_run": True}
+        )
+        run_id = created.json()["id"]
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="a1",
+                    filename="a.jpg",
+                    status="dry_run_preview",
+                )
+            )
+            run = await db.get(Run, run_id)
+            run.status = "completed"
+            await db.commit()
+        return run_id
+
+    async def test_missing_key_does_not_consume_preview(self, client):
+        run_id = await self._completed_dry_run(
+            client, "https://immich.example.com/api/", "key"
+        )
+        await client.put("/api/settings", json={"immich_api_key": ""})
+
+        resp = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert resp.status_code == 424
+        assert "API key" in resp.json()["detail"]
+
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import func, select
+
+            real_runs = (
+                await db.execute(
+                    select(func.count()).select_from(Run).where(Run.dry_run.is_(False))
+                )
+            ).scalar_one()
+            applications = (
+                await db.execute(select(func.count()).select_from(PreviewApplication))
+            ).scalar_one()
+        assert real_runs == 0
+        assert applications == 0
+
+        await client.put("/api/settings", json={"immich_api_key": "key"})
+        retry = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert retry.status_code == 200
+
+    async def test_url_scheme_change_requires_key_and_keeps_preview(self, client):
+        run_id = await self._completed_dry_run(
+            client, "http://old.example.com/api/", "old-key"
+        )
+        changed = await client.put(
+            "/api/settings",
+            json={"immich_api_base": "https://old.example.com/api/"},
+        )
+        assert changed.status_code == 200
+        assert changed.json()["immich_api_key_cleared"] is True
+        assert changed.json()["immich_api_key_set"] is False
+
+        resp = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert resp.status_code == 424
+        assert "API key" in resp.json()["detail"]
+
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import func, select
+
+            applications = (
+                await db.execute(select(func.count()).select_from(PreviewApplication))
+            ).scalar_one()
+            real_runs = (
+                await db.execute(
+                    select(func.count()).select_from(Run).where(Run.dry_run.is_(False))
+                )
+            ).scalar_one()
+        assert applications == 0
+        assert real_runs == 0
+
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "http://old.example.com/api/",
+                "immich_api_key": "old-key",
+            },
+        )
+        retry = await client.post(f"/api/runs/{run_id}/apply-preview")
+        assert retry.status_code == 200
+
     async def test_creates_real_run_for_preview_assets_only(self, client):
         await _configure_connection(client)
         created = await client.post(
