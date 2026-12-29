@@ -20,6 +20,14 @@ SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1}
 PACKAGE_KINDS = {"os-pkgs": "Alpine packages", "lang-pkgs": "Python packages"}
 PROJECT = "immich-convert-originals"
 VENV = "opt/venv/"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+DOCKERFILE_PINS = (
+    (re.compile(r"python:3\.15-alpine@sha256:[0-9a-f]{64}"), "python:3.15-alpine"),
+    (
+        re.compile(r"ghcr\.io/astral-sh/uv:0\.13\.5@sha256:[0-9a-f]{64}"),
+        "ghcr.io/astral-sh/uv:0.13.5",
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -179,6 +187,29 @@ def project_version() -> str:
     return value
 
 
+def validate_digest(label: str, value: str) -> None:
+    if not DIGEST.fullmatch(value):
+        raise ValueError(f"Invalid {label} base image digest: {value!r}")
+
+
+def update_dockerfile_pins(python_digest: str, uv_digest: str) -> None:
+    """Rewrite the production Dockerfile's pinned base images to the fresh
+    digests the weekly scan just built, so the next tag build includes the
+    same base as the scan."""
+    validate_digest("python", python_digest)
+    validate_digest("uv", uv_digest)
+    path = ROOT / "Dockerfile"
+    text = path.read_text(encoding="utf-8")
+    for pattern, image in DOCKERFILE_PINS:
+        digest = python_digest if image.startswith("python:") else uv_digest
+        token = f"{image}@{digest}"
+        updated, count = re.subn(pattern, lambda _match, token=token: token, text)
+        if count == 0:
+            raise ValueError(f"Dockerfile does not pin {image}")
+        text = updated
+    path.write_text(text, encoding="utf-8")
+
+
 def replace_once(path: Path, pattern: str, replacement: str) -> None:
     text = path.read_text(encoding="utf-8")
     updated, count = re.subn(pattern, replacement, text, flags=re.M)
@@ -280,6 +311,10 @@ def add_changelog_entry(entry: str) -> None:
     position = text.find("\n## [")
     if position == -1:
         raise ValueError("CHANGELOG.md has no release heading")
+    if text.startswith("\n## [Unreleased]", position):
+        position = text.find("\n## [", position + 1)
+        if position == -1:
+            raise ValueError("CHANGELOG.md has no release heading")
     path.write_text(
         text[: position + 1] + entry + text[position + 1 :], encoding="utf-8"
     )
@@ -391,7 +426,17 @@ def main() -> None:
     parser.add_argument(
         "--body", type=Path, required=True, help="where to write the PR body"
     )
+    parser.add_argument(
+        "--python-digest",
+        help="fresh python base image digest the scan built with",
+    )
+    parser.add_argument(
+        "--uv-digest",
+        help="fresh uv image digest the scan built with",
+    )
     args = parser.parse_args()
+    if bool(args.python_digest) != bool(args.uv_digest):
+        parser.error("--python-digest and --uv-digest must be given together")
 
     released_scan, rebuilt_scan = (
         load_scan(args.released_scan),
@@ -434,7 +479,12 @@ def main() -> None:
     commits = (
         args.commits.read_text(encoding="utf-8").splitlines() if args.commits else []
     )
+    if args.python_digest:
+        validate_digest("python", args.python_digest)
+        validate_digest("uv", args.uv_digest)
     bump_version(released, version)
+    if args.python_digest:
+        update_dockerfile_pins(args.python_digest, args.uv_digest)
     add_changelog_entry(
         changelog_entry(
             released,

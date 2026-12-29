@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- Responses now send a strict Content-Security-Policy and `X-Frame-Options: DENY`, so embedding the web UI in a frame or iframe is intentionally blocked. `/docs` and `/redoc` remain usable. State-changing requests with a mismatched Origin/Referer are rejected; scripts without those headers keep working.
+
 ## [v2.12.1] - 2026-12-21
 
 The web UI keeps the header and status bar compact on phones, and FastAPI and uvicorn are updated.
