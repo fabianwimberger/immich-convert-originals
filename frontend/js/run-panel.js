@@ -110,7 +110,10 @@ class RunPanel {
   _renderDefaults() {
     const s = settingsPanel && settingsPanel.settings;
     if (!s) return "";
-    const format = (typeof TARGET_FORMATS !== "undefined" && TARGET_FORMATS[s.image_target_format]) || s.image_target_format;
+    const format = escapeHtml(
+      (typeof TARGET_FORMATS !== "undefined" && TARGET_FORMATS[s.image_target_format]) ||
+        s.image_target_format
+    );
     const output = s.output_mode === "local" ? "Local files" : "Upload to Immich";
     return `
       <section class="panel">
@@ -148,7 +151,10 @@ class RunPanel {
     }
 
     const albumOptions = this.albums
-      .map((a) => `<option value="${a.id}">${a.album_name} (${a.asset_count})</option>`)
+      .map(
+        (a) =>
+          `<option value="${escapeHtml(a.id)}">${escapeHtml(a.album_name)} (${escapeHtml(a.asset_count)})</option>`
+      )
       .join("");
 
     const defaults = (settingsPanel && settingsPanel.settings) || {};

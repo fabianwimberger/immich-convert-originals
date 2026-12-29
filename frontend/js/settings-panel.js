@@ -234,7 +234,7 @@ class SettingsPanel {
               </div>
               <div class="field">
                 <label class="label" for="set-video-audio-bitrate">Audio bitrate</label>
-                <input id="set-video-audio-bitrate" class="input" type="text" placeholder="e.g. 64k" value="${s.video_audio_bitrate}" />
+                <input id="set-video-audio-bitrate" class="input" type="text" placeholder="e.g. 64k" value="${escapeHtml(s.video_audio_bitrate)}" />
                 ${fieldHint("video_audio_bitrate")}
               </div>
               <div class="field">

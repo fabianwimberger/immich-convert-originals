@@ -62,7 +62,10 @@ class AssetBrowser {
 
   renderShell() {
     const albumOptions = this.albums
-      .map((a) => `<option value="${a.id}">${a.album_name} (${a.asset_count})</option>`)
+      .map(
+        (a) =>
+          `<option value="${escapeHtml(a.id)}">${escapeHtml(a.album_name)} (${escapeHtml(a.asset_count)})</option>`
+      )
       .join("");
 
     this.root.innerHTML = `
@@ -142,7 +145,7 @@ class AssetBrowser {
       grid.innerHTML = `
         <p class="empty grid-message">
           <span class="status status--fail">Could not load the library</span>
-          <span class="error-detail">${err.message}</span>
+          <span class="error-detail">${escapeHtml(err.message)}</span>
         </p>
       `;
     }
@@ -162,14 +165,16 @@ class AssetBrowser {
         const flag = asset.already_jxl ? `<span class="asset-flag">JXL</span>` : "";
         const meta = [formatOf(asset), shortDate(asset.file_created_at)]
           .filter(Boolean)
-          .map((part) => `<span>${part}</span>`)
+          .map((part) => `<span>${escapeHtml(part)}</span>`)
           .join("");
+        const safeId = escapeHtml(asset.id);
+        const safeName = escapeHtml(asset.original_file_name);
         return `
-          <label class="asset-tile${selectedClass}" data-id="${asset.id}">
-            <input type="checkbox" class="asset-select" data-id="${asset.id}" ${checked} />
-            <img loading="lazy" decoding="async" src="/api/assets/${asset.id}/thumbnail" alt="${asset.original_file_name}" />
+          <label class="asset-tile${selectedClass}" data-id="${safeId}">
+            <input type="checkbox" class="asset-select" data-id="${safeId}" ${checked} />
+            <img loading="lazy" decoding="async" src="/api/assets/${encodeURIComponent(asset.id)}/thumbnail" alt="${safeName}" />
             ${flag}
-            <span class="asset-name" title="${asset.original_file_name}">${asset.original_file_name}</span>
+            <span class="asset-name" title="${safeName}">${safeName}</span>
             <span class="asset-meta">${meta}</span>
           </label>
         `;

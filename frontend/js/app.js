@@ -58,7 +58,7 @@ function updateStatusbar() {
   const mode = s ? (s.output_mode === "local" ? "Local files" : "Upload to Immich") : "—";
 
   document.getElementById("statusbar").innerHTML = `
-    <span class="statusbar__host"><b>Immich</b> <span class="statusbar__value">${host}</span></span>
+    <span class="statusbar__host"><b>Immich</b> <span class="statusbar__value">${escapeHtml(host)}</span></span>
     <span class="statusbar__status">${isConfigured() ? '<span class="status status--ok">Configured</span>' : '<span class="status status--warn">Not configured</span>'}</span>
     <span class="statusbar__output">Output <b>${mode}</b></span>
     <span class="statusbar__savings grow">Recent savings <b class="num">${fmtBytes(totalSaved())}</b></span>
@@ -73,7 +73,9 @@ function updateStatusbar() {
 function renderBrowseSide(side) {
   const s = settingsPanel && settingsPanel.settings;
   const selected = assetBrowser ? assetBrowser.selected.size : 0;
-  const format = s ? TARGET_FORMATS[s.image_target_format] || s.image_target_format : "—";
+  const format = escapeHtml(
+    s ? TARGET_FORMATS[s.image_target_format] || s.image_target_format : "—"
+  );
   const label = selected
     ? `Convert ${selected} file${selected === 1 ? "" : "s"}`
     : "Convert library";
