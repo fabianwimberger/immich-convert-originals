@@ -735,6 +735,96 @@ class TestProcessAssetSyncImages:
 
         result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
         assert result["status"] == "skipped"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
+
+    def test_output_larger_without_retry_is_skipped_with_no_bytes(
+        self, tmp_path, monkeypatch
+    ):
+        asset = _make_asset()
+        client = FakeClient()
+        calls = []
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            calls.append(distance)
+            return TranscodeResult(True, inp, out, 1000, 1500, "jpg")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+        cfg = {**BASE_CFG, "enable_retry": False}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(tmp_path))
+
+        assert result["status"] == "skipped"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
+        assert calls == [BASE_CFG["image_distance"]]
+
+    def test_output_larger_retry_failure_is_skipped_with_no_bytes(
+        self, tmp_path, monkeypatch
+    ):
+        asset = _make_asset()
+        client = FakeClient()
+        calls = []
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            calls.append(distance)
+            if len(calls) == 1:
+                return TranscodeResult(True, inp, out, 1000, 1500, "jpg")
+            return TranscodeResult(False, inp, out, 1000, 0, "jpg", "retry failed")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, BASE_CFG, str(tmp_path))
+
+        assert result["status"] == "skipped"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
+        assert calls == [BASE_CFG["image_distance"], BASE_CFG["image_distance_retry"]]
+
+    def test_allow_larger_keeps_first_larger_result(self, tmp_path, monkeypatch):
+        asset = _make_asset()
+        client = FakeClient()
+        calls = []
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            calls.append(distance)
+            return TranscodeResult(True, inp, out, 1000, 1500, "jpg")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+        cfg = {**BASE_CFG, "allow_larger": True}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(tmp_path))
+
+        assert result["status"] == "success"
+        assert (result["input_bytes"], result["output_bytes"]) == (1000, 1500)
+        assert calls == [BASE_CFG["image_distance"]]
+
+    def test_accept_retry_output_keeps_larger_retry_result(self, tmp_path, monkeypatch):
+        asset = _make_asset()
+        client = FakeClient()
+        calls = []
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            calls.append(distance)
+            return TranscodeResult(True, inp, out, 1000, 1500, "jpg")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+        cfg = {**BASE_CFG, "accept_retry_output": True}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(tmp_path))
+
+        assert result["status"] == "success"
+        assert (result["input_bytes"], result["output_bytes"]) == (1000, 1500)
+        assert calls == [BASE_CFG["image_distance"], BASE_CFG["image_distance_retry"]]
 
     def test_upload_failure(self, tmp_path, monkeypatch):
         asset = _make_asset()
@@ -1540,6 +1630,24 @@ class TestProcessAssetSyncVideos:
         assert result["status"] == "success"
         assert seen == [["-svtav1-params", "film-grain=8"]] * 2
 
+    def test_video_larger_output_skip_records_no_bytes(self, tmp_path, monkeypatch):
+        asset = _make_asset(
+            asset_type="VIDEO", file_name="clip.mp4", mime_type="video/mp4"
+        )
+        client = FakeClient()
+        monkeypatch.setattr(
+            run_service,
+            "transcode_video",
+            lambda inp, out, **_: TranscodeResult(True, inp, out, 1000, 1500, "h264"),
+        )
+        monkeypatch.setattr(run_service, "validate_video_output", lambda path: True)
+        cfg = {**BASE_CFG, "enable_retry": False}
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(tmp_path))
+
+        assert result["status"] == "skipped"
+        assert (result["input_bytes"], result["output_bytes"]) == (0, 0)
+
     def test_missing_custom_args_keys_pass_no_extra_args(self, tmp_path, monkeypatch):
         """A config_snapshot from before these settings existed has no keys."""
         asset = _make_asset(
@@ -1903,6 +2011,71 @@ class TestExecuteRun:
         assert refreshed.success_count == 2
         assert {o.asset_id for o in outcomes} == {"run-a1", "run-a2"}
         assert all(o.status == "success" for o in outcomes)
+
+    async def test_larger_output_skip_does_not_distort_run_byte_totals(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("TEMP_DIR", str(tmp_path))
+        await init_db()
+        await self._configure_settings()
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(AssetOutcome))
+            await db.commit()
+
+        a1 = _make_asset("run-skip-1", file_name="one.jpg")
+        a2 = _make_asset("run-skip-2", file_name="two.jpg")
+        client = FakeClient(search_pages={"IMAGE": [[a1, a2], []], "VIDEO": [[]]})
+        monkeypatch.setattr(run_service, "ImmichClient", FakeClientFactory(client))
+
+        def fake_transcode(
+            inp, out, fmt, distance, jxl_effort=7, motion_photo=False, **_
+        ):
+            output = 1500 if "run-skip-1" in inp else 500
+            return TranscodeResult(True, inp, out, 1000, output, "jpg")
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        cfg = {
+            **BASE_CFG,
+            "immich_api_base": "https://example.com/api/",
+            "immich_api_key": REDACTED_API_KEY,
+            "asset_ids": None,
+            "asset_types": "IMAGE",
+            "album_id": None,
+            "include_archived": False,
+            "include_deleted": False,
+            "taken_after": None,
+            "taken_before": None,
+            "original_filename": None,
+            "max_assets": None,
+            "concurrency": 2,
+        }
+
+        async with AsyncSessionLocal() as db:
+            run = Run(status="queued", config_snapshot=json.dumps(cfg))
+            db.add(run)
+            await db.commit()
+            await db.refresh(run)
+            run_id = run.id
+
+        await run_service.execute_run(run_id)
+
+        async with AsyncSessionLocal() as db:
+            refreshed = await db.get(Run, run_id)
+            outcomes_result = await db.execute(
+                select(AssetOutcome).where(AssetOutcome.run_id == run_id)
+            )
+            outcomes = {o.asset_id: o for o in outcomes_result.scalars().all()}
+
+        assert refreshed.status == "completed"
+        assert refreshed.success_count == 1
+        assert refreshed.skipped_count == 1
+        assert (refreshed.input_bytes, refreshed.output_bytes) == (1000, 500)
+        skipped = outcomes["run-skip-1"]
+        assert (skipped.input_bytes, skipped.output_bytes) == (0, 0)
+        converted = outcomes["run-skip-2"]
+        assert (converted.input_bytes, converted.output_bytes) == (1000, 500)
 
     async def test_one_asset_exception_does_not_abort_run(self, tmp_path, monkeypatch):
         """An unexpected error in one asset's pipeline must not blow up the
