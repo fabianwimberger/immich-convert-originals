@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Immich API base URLs containing a username or password (`user:pass@`) are rejected with 422; remove the credentials from the URL.
 - The SQLite database file and its WAL/SHM files are restricted to mode 0600.
 
+### Changed
+
+- The Settings page is split into Connection, What to convert, Images, Videos and Output & safety tabs with a single sticky save bar, dirty tracking across tabs, inline validation and a Clear API key action. Saving sends only changed fields.
+
 ## [v2.12.1] - 2026-12-21
 
 The web UI keeps the header and status bar compact on phones, and FastAPI and uvicorn are updated.

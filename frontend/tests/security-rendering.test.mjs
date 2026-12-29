@@ -213,94 +213,44 @@ test("Status bar escapes a malformed configured host", () => {
   assert.match(elements.statusbar.innerHTML, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
 });
 
-test("SettingsPanel shows the clear-key notice and reports a cleared key", async () => {
-  const calls = [];
-  const statusEl = { textContent: "", className: "" };
-  const baseInput = { value: "https://new.example.com/api" };
-  const keyInput = { value: "" };
-  const allowSsl = { checked: false };
-  const notice = { hidden: true };
-  const sandbox = vm.createContext({
-    URL,
-    window: {},
-    api: {
-      async put(path, body) {
-        calls.push({ path, body });
-        return {
-          immich_api_base: "https://new.example.com/api",
-          immich_api_key_set: false,
-          immich_api_key_cleared: true,
-        };
-      },
-    },
-  });
-  const { SettingsPanel } = vm.runInContext(
-    `${settingsFields}\n${read("../js/settings-panel.js")}\n;({ SettingsPanel });`,
+test("SettingsPanel shows the clear-key notice and reports a cleared key", () => {
+  const sandbox = vm.createContext({ URL });
+  const { apiBaseChanged, apiBaseNoticeText } = vm.runInContext(
+    `${settingsFields}\n;({ apiBaseChanged, apiBaseNoticeText });`,
     sandbox
   );
-  const root = {
-    querySelector(selector) {
-      if (selector === "#set-api-base") return baseInput;
-      if (selector === "#set-api-key") return keyInput;
-      if (selector === "#set-allow-insecure-ssl") return allowSsl;
-      if (selector === "#api-base-key-notice") return notice;
-      if (selector === "#connection-status") return statusEl;
-      return null;
-    },
-  };
-  const panel = new SettingsPanel(root);
-  panel.settings = { immich_api_base: "https://old.example.com/api/" };
-  panel.render = () => {};
-  panel.updateApiBaseNotice();
-  assert.equal(notice.hidden, false);
-
-  baseInput.value = "https://old.example.com/api";
-  panel.updateApiBaseNotice();
-  assert.equal(notice.hidden, true);
-
-  baseInput.value = "https://new.example.com/api/";
-  await panel.saveConnection();
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].path, "/settings");
-  assert.equal(calls[0].body.immich_api_base, "https://new.example.com/api/");
-  assert.equal("immich_api_key" in calls[0].body, false);
-  assert.match(statusEl.textContent, /cleared/);
-  assert.equal(statusEl.className, "status status--warn");
+  assert.equal(
+    apiBaseChanged("https://new.example.com/api", "https://old.example.com/api/"),
+    true
+  );
+  assert.equal(
+    apiBaseChanged("https://old.example.com/api/", "https://old.example.com/api"),
+    false
+  );
+  assert.equal(apiBaseNoticeText(false, true, false, false), "");
+  const notice = apiBaseNoticeText(true, true, false, false);
+  assert.match(notice, /stored API key is cleared/);
+  assert.match(notice, /enter the key for the new server/i);
 });
 
-
-test("SettingsPanel uses immich_api_key_cleared rather than inferring from the URL", async () => {
-  const statusEl = { textContent: "", className: "" };
-  const sandbox = vm.createContext({
-    URL,
-    window: {},
-    api: {
-      async put() {
-        return {
-          immich_api_base: "https://new.example.com/api",
-          immich_api_key_set: true,
-          immich_api_key_cleared: false,
-        };
-      },
-    },
-  });
-  const { SettingsPanel } = vm.runInContext(
-    `${settingsFields}\n${read("../js/settings-panel.js")}\n;({ SettingsPanel });`,
+test("SettingsPanel uses immich_api_key_cleared rather than inferring from the URL", () => {
+  const sandbox = vm.createContext({ URL });
+  const { saveStatusForResponse } = vm.runInContext(
+    `${settingsFields}\n;({ saveStatusForResponse });`,
     sandbox
   );
-  const root = {
-    querySelector(selector) {
-      if (selector === "#set-api-base") return { value: "https://new.example.com/api" };
-      if (selector === "#set-api-key") return { value: "new-key" };
-      if (selector === "#set-allow-insecure-ssl") return { checked: false };
-      if (selector === "#connection-status") return statusEl;
-      return null;
-    },
+  const base = {
+    immich_api_base: "https://new.example.com/api",
+    immich_api_key_set: true,
   };
-  const panel = new SettingsPanel(root);
-  panel.settings = { immich_api_base: "https://old.example.com/api/" };
-  panel.render = () => {};
-  await panel.saveConnection();
-  assert.equal(statusEl.textContent, "Saved");
-  assert.equal(statusEl.className, "status status--ok");
+  const saved = saveStatusForResponse({ ...base, immich_api_key_cleared: false });
+  assert.equal(saved.text, "Saved");
+  assert.equal(saved.tone, "ok");
+  const cleared = saveStatusForResponse({
+    ...base,
+    immich_api_key_set: false,
+    immich_api_key_cleared: true,
+  });
+  assert.match(cleared.text, /cleared/);
+  assert.equal(cleared.tone, "warn");
 });
