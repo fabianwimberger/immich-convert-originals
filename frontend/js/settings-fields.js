@@ -1,189 +1,382 @@
-/** Presentation-only metadata for Settings/run-override fields: rendered as
- * a hint line under each input. Validation bounds are enforced server-side
- * (see backend/app/models/schemas.py); these mirror them for display, they
- * don't re-implement them. */
+/** Presentation and validation metadata for Settings/run-override fields.
+ * Descriptions are kept to one sentence; defaults are rendered separately so
+ * the form stays readable. Numeric bounds mirror backend/app/models/schemas.py. */
 const SETTINGS_FIELDS = {
   immich_api_base: {
-    description:
-      "Must include the /api suffix; Immich's API lives under that path, and omitting it returns an unhelpful 404. Do not include a username or password in the URL. Changing it clears the saved API key, so enter the key again for the new server.",
+    description: "Immich API URL; include the /api suffix.",
     default: "none",
     example: "e.g. https://photos.example.com/api",
   },
   immich_allow_insecure_ssl: {
-    description:
-      "Disables certificate verification for the Immich API connection. Only enable this for a trusted server.",
+    description: "Skip TLS certificate verification for a trusted self-signed server.",
     default: "off",
   },
   asset_types: {
-    description: "Which asset types a filtered run considers by default.",
+    description: "Which asset types a run considers by default.",
     default: "Images + Videos",
   },
   include_archived: {
-    description: "Include assets Immich has archived.",
+    description: "Also include archived assets.",
     default: "off",
   },
   include_deleted: {
-    description: "Include assets already in Immich's trash.",
+    description: "Also include assets in Immich's trash.",
     default: "off",
   },
   convert_image_formats: {
-    description:
-      "Image formats a run will touch at all; anything unchecked is left untouched and skipped before download.",
-    default: "all of the below",
+    description: "Image formats runs may convert; anything unchecked is skipped before download.",
+    default: "all",
   },
   image_target_format: {
-    description: "Output container for converted images.",
+    description: "Output format for converted images.",
     default: "JPEG XL (JXL)",
   },
   image_distance: {
-    description:
-      "JPEG XL distance: 0 = mathematically lossless, 1 = visually lossless, higher = smaller files with more quality loss. JPEG sources always use a lossless repack regardless of this value.",
+    description: "JPEG XL distance: 0 lossless, 1 visually lossless, higher smaller; JPEG sources always stay lossless.",
     default: "1.0",
     example: "e.g. 1.5 for noticeably smaller PNG/HEIC/WebP output",
   },
   image_distance_retry: {
-    description: "Distance used if the first pass came out larger than the original.",
+    description: "Distance used when the first pass is larger than the original.",
     default: "2.0",
   },
   image_jxl_effort: {
-    description:
-      "Encoder effort for any JXL target; higher is slower but smaller. Applies to JPEG sources via cjxl's lossless repack, and to all other sources via ImageMagick's JXL encoder.",
+    description: "JXL encoder effort: higher is slower but smaller.",
     default: "7",
     example: "e.g. 10 for maximum compression, 3 for faster batch runs",
   },
   image_quality_heic: {
-    description: "HEIC quality (ImageMagick -quality); higher is better and larger.",
+    description: "HEIC quality: higher is better and larger.",
     default: "80",
   },
   image_quality_heic_retry: {
-    description: "Quality used if the first pass came out larger than the original.",
+    description: "HEIC quality used when the first pass is larger than the original.",
     default: "60",
   },
   image_quality_avif: {
-    description: "AVIF quality (ImageMagick -quality); higher is better and larger.",
+    description: "AVIF quality: higher is better and larger.",
     default: "75",
   },
   image_quality_avif_retry: {
-    description: "Quality used if the first pass came out larger than the original.",
+    description: "AVIF quality used when the first pass is larger than the original.",
     default: "55",
   },
   video_target_codec: {
-    description:
-      "Output video codec, in an MP4 container. AV1 (SVT-AV1, Opus audio) gives the smallest files; HEVC (x265, AAC audio) plays on more devices and hardware decoders. Videos already in the target codec are always skipped.",
+    description: "Output video codec in MP4; AV1 is smaller and HEVC plays on more devices.",
     default: "AV1",
   },
   convert_video_codecs: {
-    description:
-      "Source codecs a run converts; videos in an unchecked codec are skipped after download. \"Other\" covers any codec not listed. The target codec is always skipped.",
-    default: "all of the below",
+    description: "Source codecs runs may convert; the target codec is always skipped.",
+    default: "all",
   },
   video_crf: {
-    description: "AV1 quality via SVT-AV1; lower is better quality and larger files.",
+    description: "AV1 quality via SVT-AV1; lower CRF is better and larger.",
     default: "36",
     example: "e.g. 30 for near-lossless, 40 for smaller files",
   },
   video_crf_retry: {
-    description: "CRF used if the first pass came out larger than the original.",
+    description: "AV1 CRF used when the first pass is larger than the original.",
     default: "40",
   },
   video_preset: {
-    description:
-      "SVT-AV1 speed/quality tradeoff; lower is slower to encode but smaller/better output.",
+    description: "SVT-AV1 speed/quality preset; lower is slower but smaller.",
     default: "4",
     example: "e.g. 6-8 for faster encodes on modest hardware",
   },
   video_crf_hevc: {
-    description: "HEVC quality via x265; lower is better quality and larger files.",
+    description: "HEVC quality via x265; lower CRF is better and larger.",
     default: "26",
     example: "e.g. 22 for higher quality, 28 for smaller files",
   },
   video_crf_hevc_retry: {
-    description: "CRF used if the first pass came out larger than the original.",
+    description: "HEVC CRF used when the first pass is larger than the original.",
     default: "30",
   },
   video_preset_hevc: {
-    description:
-      "x265 speed/quality tradeoff; slower presets give smaller files at the same quality.",
+    description: "x265 speed/quality preset; slower presets give smaller files.",
     default: "slow",
     example: "e.g. medium or fast for faster encodes on modest hardware",
   },
   video_max_dimension: {
-    description:
-      "Caps the shorter side (width or height) in pixels; aspect ratio is preserved. 0 disables scaling.",
+    description: "Cap the shorter side in pixels; 0 disables scaling.",
     default: "0 (disabled)",
     example: "e.g. 1080 to cap 4K video down to 1080p",
   },
   video_audio_bitrate: {
-    description:
-      "Audio bitrate, ffmpeg format. Opus (AV1 target) sounds good at 64k; AAC (HEVC target) wants about 96k or more.",
+    description: "Audio bitrate for ffmpeg; 64k suits Opus and 96k+ suits AAC.",
     default: "64k",
     example: "e.g. 96k, 128k",
   },
   image_cjxl_args: {
-    description:
-      "Appended just before the input file on a lossless JPEG to JXL repack; a fallback to ImageMagick uses the field below. Passed as typed, so a bad flag fails the conversion.",
+    description: "Extra cjxl arguments for lossless JPEG-to-JXL repacks.",
     default: "none",
     example: "e.g. --faster_decoding=1",
   },
   image_magick_args: {
-    description:
-      "Appended just before the output file for every conversion through ImageMagick, including the JXL fallback. Passed as typed, so a bad flag fails the conversion.",
+    description: "Extra ImageMagick arguments for conversions through ImageMagick.",
     default: "none",
     example: "e.g. -strip",
   },
   video_ffmpeg_args: {
-    description:
-      "Appended just before the output file. Passed as typed, so a bad flag fails the conversion; a custom -svtav1-params or -map replaces the built-in one instead of merging, which can break HDR handling or stream selection.",
+    description: "Extra ffmpeg arguments appended before the output file.",
     default: "none",
     example: "e.g. -svtav1-params film-grain=8",
   },
   convert_live_photo_videos: {
-    description:
-      "On re-encodes the video of a live or motion photo to the target video codec with the settings above, which is lossy, and keeps the original video only if the result isn't smaller. Off leaves that video exactly as it is when its still is converted.",
+    description: "Convert the video of live photos with the settings above.",
     default: "on",
   },
   enable_retry: {
-    description:
-      "If a converted file comes out larger than the original, automatically retry once with more compression instead of keeping the larger file.",
+    description: "Retry once with stronger compression if output is larger than the original.",
     default: "on",
   },
   accept_retry_output: {
-    description:
-      "If the retry pass is still larger than the original, keep it anyway instead of skipping the asset.",
+    description: "Keep the retry result even if it is still larger than the original.",
     default: "off",
   },
   allow_larger: {
-    description:
-      "Skip the larger-output check entirely and keep whatever the first pass produces, even if it's bigger than the original.",
+    description: "Skip the larger-output check and keep the first pass even if larger.",
     default: "off",
   },
   concurrency: {
-    description: "How many assets are downloaded/transcoded/uploaded in parallel per run.",
+    description: "Assets downloaded, converted and uploaded in parallel per run.",
     default: "2",
     example: "e.g. 4-8 if your Immich server and disk can keep up",
   },
   output_mode: {
-    description:
-      "Upload replaces the original in Immich as usual. Local writes the converted file to disk instead; nothing is ever uploaded or deleted from Immich.",
+    description: "Upload replaces originals in Immich; local writes files to disk without changing Immich.",
     default: "Upload to Immich",
   },
   local_output_dir: {
-    description:
-      "Where converted files land in local mode, under <year>/<month> subfolders by capture date. Must be a path inside the container; mount it as a volume to reach it from the host.",
+    description: "Local target directory with year/month subfolders; mount it as a volume to reach it.",
     default: "/app/output",
     example: "e.g. /app/output",
   },
   local_keep_originals: {
-    description:
-      "Also copy the untouched original alongside the converted file, under an originals/ subfolder.",
+    description: "Copy the untouched original alongside converted files in an originals/ subfolder.",
     default: "off",
   },
   upload_external_assets: {
-    description:
-      "Off skips external library assets in upload mode. On converts them like any other asset: the converted file is stored in Immich's own storage, not in the external folder, and the original file is deleted from the external folder when Immich empties its trash.",
+    description: "Convert external library assets too; their originals move into Immich storage and leave the external folder when trash is emptied.",
     default: "off",
   },
 };
+
+/** Numeric bounds copied from SettingsUpdate in backend/app/models/schemas.py.
+ * Every numeric setting is required because the database stores a concrete
+ * value and an empty input must not silently mean "leave unchanged". */
+const SETTINGS_NUMERIC_BOUNDS = {
+  image_distance: { min: 0, max: 25, step: 0.1, integer: false },
+  image_distance_retry: { min: 0, max: 25, step: 0.1, integer: false },
+  image_jxl_effort: { min: 1, max: 10, step: 1, integer: true },
+  image_quality_heic: { min: 0, max: 100, step: 1, integer: true },
+  image_quality_heic_retry: { min: 0, max: 100, step: 1, integer: true },
+  image_quality_avif: { min: 0, max: 100, step: 1, integer: true },
+  image_quality_avif_retry: { min: 0, max: 100, step: 1, integer: true },
+  video_crf: { min: 0, max: 63, step: 1, integer: true },
+  video_preset: { min: 0, max: 13, step: 1, integer: true },
+  video_max_dimension: { min: 0, max: null, step: 1, integer: true },
+  video_crf_retry: { min: 0, max: 63, step: 1, integer: true },
+  video_crf_hevc: { min: 0, max: 51, step: 1, integer: true },
+  video_crf_hevc_retry: { min: 0, max: 51, step: 1, integer: true },
+  concurrency: { min: 1, max: 32, step: 1, integer: true },
+};
+
+/** Editable boolean settings, in no particular UI order. */
+const SETTINGS_BOOLEAN_FIELDS = [
+  "immich_allow_insecure_ssl",
+  "include_archived",
+  "include_deleted",
+  "convert_live_photo_videos",
+  "enable_retry",
+  "accept_retry_output",
+  "allow_larger",
+  "local_keep_originals",
+  "upload_external_assets",
+];
+
+/** Editable string/select/textarea settings other than the checkbox lists and
+ * the write-only API key. */
+const SETTINGS_STRING_FIELDS = [
+  "immich_api_base",
+  "asset_types",
+  "image_target_format",
+  "video_target_codec",
+  "video_preset_hevc",
+  "video_audio_bitrate",
+  "output_mode",
+  "local_output_dir",
+  "image_cjxl_args",
+  "image_magick_args",
+  "video_ffmpeg_args",
+];
+
+const SETTINGS_TRIM_FIELDS = new Set([
+  "immich_api_base",
+  "local_output_dir",
+  "video_audio_bitrate",
+  "image_cjxl_args",
+  "image_magick_args",
+  "video_ffmpeg_args",
+]);
+
+const SETTINGS_ARG_FIELDS = new Set([
+  "image_cjxl_args",
+  "image_magick_args",
+  "video_ffmpeg_args",
+]);
+
+/** Client-side mirror of the backend numeric bounds. Empty input is an error;
+ * decimal strings are rejected for integer fields instead of being truncated. */
+function validateNumericSetting(name, raw) {
+  const bounds = SETTINGS_NUMERIC_BOUNDS[name];
+  if (!bounds) return { ok: false, error: "Unknown setting." };
+  if (raw === null || raw === undefined || String(raw).trim() === "") {
+    return { ok: false, error: "Enter a value." };
+  }
+  const value = Number(String(raw).trim());
+  if (!Number.isFinite(value)) {
+    return { ok: false, error: "Enter a number." };
+  }
+  if (bounds.integer && !Number.isInteger(value)) {
+    return { ok: false, error: "Enter a whole number." };
+  }
+  const tooSmall = value < bounds.min;
+  const tooLarge = bounds.max !== null && value > bounds.max;
+  if (tooSmall || tooLarge) {
+    if (bounds.max === null) {
+      return { ok: false, error: `Enter a value of at least ${bounds.min}.` };
+    }
+    return {
+      ok: false,
+      error: `Enter a value between ${bounds.min} and ${bounds.max}.`,
+    };
+  }
+  return { ok: true, value };
+}
+
+/** Mirrors the backend custom-argument checks that can be done without a
+ * shell parser; unbalanced quotes are left to the server's shlex check. */
+function validateCustomArgs(raw) {
+  const value = String(raw ?? "").trim();
+  if (value.includes("\0")) {
+    return { ok: false, error: "Must not contain null bytes." };
+  }
+  if (value.length > 2000) {
+    return { ok: false, error: "Must be at most 2000 characters." };
+  }
+  return { ok: true, value };
+}
+
+/** Order-insensitive key for a comma-separated allow-list. */
+function formatListKey(csv) {
+  return [...new Set(String(csv ?? "").split(",").map((v) => v.trim()).filter(Boolean))]
+    .sort()
+    .join(",");
+}
+
+/** Source-codec key that ignores order and the always-skipped target codec. */
+function videoCodecListKey(csv, targetCodec) {
+  return [...new Set(
+    String(csv ?? "")
+      .split(",")
+      .map((v) => v.trim())
+      .filter((v) => v && v !== targetCodec)
+  )]
+    .sort()
+    .join(",");
+}
+
+/** Builds a partial SettingsUpdate from the current form draft and the saved
+ * settings, returning per-field errors and a dirty flag. Only changed fields
+ * are sent, so untouched values (including an API key when its field is
+ * blank) are omitted from the PUT body. All eight combinations of the three
+ * retry booleans round-trip unchanged. */
+function buildSettingsUpdate(savedSettings, draft, options = {}) {
+  const saved = savedSettings || {};
+  const errors = {};
+  const payload = {};
+  let dirty = false;
+
+  for (const name of Object.keys(SETTINGS_NUMERIC_BOUNDS)) {
+    const raw = draft[name];
+    const result = validateNumericSetting(name, raw);
+    if (!result.ok) {
+      errors[name] = result.error;
+      if (String(raw ?? "").trim() !== String(saved[name] ?? "")) dirty = true;
+      continue;
+    }
+    if (result.value !== Number(saved[name])) {
+      payload[name] = result.value;
+      dirty = true;
+    }
+  }
+
+  for (const name of SETTINGS_BOOLEAN_FIELDS) {
+    const value = !!draft[name];
+    if (value !== !!saved[name]) {
+      payload[name] = value;
+      dirty = true;
+    }
+  }
+
+  for (const name of SETTINGS_STRING_FIELDS) {
+    let value = String(draft[name] ?? "");
+    if (SETTINGS_TRIM_FIELDS.has(name)) value = value.trim();
+    if (SETTINGS_ARG_FIELDS.has(name)) {
+      const result = validateCustomArgs(value);
+      if (!result.ok) {
+        errors[name] = result.error;
+        if (value !== String(saved[name] ?? "").trim()) dirty = true;
+        continue;
+      }
+      value = result.value;
+    }
+    if (
+      name === "local_output_dir" &&
+      draft.output_mode === "local" &&
+      value === ""
+    ) {
+      errors[name] = "Enter a local output directory.";
+      if (value !== String(saved[name] ?? "").trim()) dirty = true;
+      continue;
+    }
+    const savedValue = SETTINGS_TRIM_FIELDS.has(name)
+      ? String(saved[name] ?? "").trim()
+      : String(saved[name] ?? "");
+    if (value !== savedValue) {
+      payload[name] = value;
+      dirty = true;
+    }
+  }
+
+  const imageFormats = String(draft.convert_image_formats ?? "");
+  if (formatListKey(imageFormats) !== formatListKey(saved.convert_image_formats)) {
+    payload.convert_image_formats = imageFormats;
+    dirty = true;
+  }
+
+  const videoCodecs = String(draft.convert_video_codecs ?? "");
+  const target = draft.video_target_codec;
+  if (
+    videoCodecListKey(videoCodecs, target) !==
+    videoCodecListKey(saved.convert_video_codecs, target)
+  ) {
+    payload.convert_video_codecs = videoCodecs;
+    dirty = true;
+  }
+
+  const apiKey = String(draft.immich_api_key ?? "").trim();
+  if (apiKey !== "") {
+    payload.immich_api_key = apiKey;
+    dirty = true;
+  } else if (options.clearApiKey) {
+    payload.immich_api_key = "";
+    dirty = true;
+  }
+
+  return { payload, errors, dirty };
+}
 
 /** What each target format means for an original once it leaves Immich:
  * whether the pixels survive untouched, and which apps can open it. */
@@ -201,14 +394,19 @@ function formatNote(format) {
   return `<p class="field__hint">${note} <a href="https://github.com/fabianwimberger/immich-convert-originals#image-formats" target="_blank" rel="noopener">Format guidance</a></p>`;
 }
 
-/** "Default: X. description (example)" hint markup for a field, or "" if
- * the field has no metadata (e.g. it isn't a knob worth explaining). */
+/** Concise description hint markup for a field, or "" if the field has no
+ * metadata. Defaults are rendered separately by fieldDefault(). */
 function fieldHint(name) {
   const f = SETTINGS_FIELDS[name];
   if (!f) return "";
-  const parts = [`Default: ${f.default}.`, f.description];
-  if (f.example) parts.push(f.example);
-  return `<p class="field__hint">${parts.join(" ")}</p>`;
+  return `<p class="field__hint" id="hint-${name}">${f.description}</p>`;
+}
+
+/** Small trailing default label for a field. */
+function fieldDefault(name) {
+  const f = SETTINGS_FIELDS[name];
+  if (!f) return "";
+  return `<span class="field__default">Default: ${f.default}</span>`;
 }
 
 /** [value, label] pairs for the image-format allow-list checkbox group. */
@@ -275,29 +473,4 @@ function readVideoCodecCheckboxes(root, idPrefix) {
   )
     .map(([value]) => value)
     .join(",");
-}
-
-/** Mirrors the backend's URL comparison: trailing slashes, host case and
- * default ports do not make a different API base. Backslashes and embedded
- * credentials are rejected by the backend, so never normalize them into a
- * match for a plain URL. */
-function normalizeApiBase(value) {
-  const raw = String(value || "").trim();
-  if (!raw) return "";
-  if (raw.includes("\\")) return raw.replace(/\/+$/, "");
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return raw.replace(/\/+$/, "");
-    }
-    if (url.username || url.password) return raw.replace(/\/+$/, "");
-    const path = url.pathname.replace(/\/+$/, "");
-    return `${url.protocol}//${url.host.toLowerCase()}${path}${url.search}`;
-  } catch (_) {
-    return raw.replace(/\/+$/, "");
-  }
-}
-
-function apiBaseChanged(current, saved) {
-  return normalizeApiBase(current) !== normalizeApiBase(saved);
 }

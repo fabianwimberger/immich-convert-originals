@@ -673,31 +673,189 @@ body {
 
 /* ---------- Settings ---------- */
 
-.settings-grid {
-  /* Columns stack on their own, so a short card leaves no hole beside a tall
-   * one, and they wrap from three to two to one as the window narrows. */
-  display: flex;
-  flex-wrap: wrap;
+.settings {
+  display: grid;
   gap: var(--s-4);
-  align-items: flex-start;
+  max-width: 40rem;
+  min-width: 0;
 }
 
-.settings-col {
-  display: flex;
-  flex: 1 1 20rem;
-  flex-direction: column;
+.settings-tabs .seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.settings-form {
+  display: grid;
   gap: var(--s-4);
   min-width: 0;
 }
 
-.settings-grid .panel {
+.settings-form > .panel {
   margin-top: 0;
+}
+
+.settings-savebar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-panel);
+  box-shadow: 0 2px 8px rgb(18 21 19 / 0.08);
+}
+
+.settings .panel {
+  min-width: 0;
+}
+
+.settings .status:empty {
+  display: none;
+}
+
+.settings .input,
+.settings .select {
+  max-width: 26rem;
+}
+
+.settings .input[type="number"] {
+  max-width: 7.5rem;
+}
+
+.field__labelrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-3);
+  max-width: 26rem;
+}
+
+.field__default {
+  font-size: var(--fs-12);
+  color: var(--ink-faint);
+  font-weight: 400;
+}
+
+.field__error {
+  max-width: 30rem;
+  font-size: var(--fs-14);
+  font-weight: 550;
+  color: var(--fail);
+}
+
+.field__notice {
+  max-width: 34rem;
+  font-size: var(--fs-14);
+  color: var(--warn);
+}
+
+.input[aria-invalid="true"],
+.select[aria-invalid="true"] {
+  border-color: var(--fail);
+}
+
+.setting-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5.5rem;
+  gap: var(--s-3);
+  align-items: center;
+  max-width: 26rem;
+}
+
+.settings .setting-range .input {
+  max-width: none;
+}
+
+.settings .field > .check {
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: 36rem;
+  align-items: flex-start;
+}
+
+.settings .field > .check input {
+  margin-top: 0.15rem;
+}
+
+.settings .field > .check .field__default {
+  margin-left: auto;
+  padding-left: var(--s-3);
+  text-align: right;
+}
+
+.fieldset {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.fieldset > legend {
+  padding: 0;
+}
+
+.fieldset__actions {
+  gap: var(--s-1) var(--s-2);
+}
+
+.fieldset__actions .field__default {
+  margin-left: auto;
 }
 
 .checkbox-group {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-2) var(--s-4);
+}
+
+.check-list {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.settings-advanced {
+  padding: var(--s-3) var(--s-4);
+  background: var(--sunk);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+}
+
+.settings-advanced > summary {
+  font-weight: 550;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.settings-advanced > summary:hover {
+  color: var(--accent);
+}
+
+.settings-advanced[open] > summary {
+  margin-bottom: var(--s-3);
+}
+
+.settings-advanced .form {
+  gap: var(--s-4);
+}
+
+.settings-advanced__note {
+  max-width: 34rem;
+  font-size: var(--fs-14);
+  color: var(--ink-muted);
+}
+
+.settings .field,
+.settings fieldset {
+  scroll-margin-top: 5rem;
 }
 
 /* ---------- Phones ---------- */
@@ -707,9 +865,6 @@ body {
     grid-template-columns: minmax(0, 1fr) 18rem;
   }
 
-  .settings-col {
-    flex-basis: 100%;
-  }
 }
 
 @media (max-width: 47.99rem) {
@@ -807,6 +962,38 @@ body {
     padding: var(--s-2) var(--s-2);
     font-size: var(--fs-12);
     white-space: nowrap;
+  }
+
+  .settings-tabs .seg {
+    display: flex;
+    width: 100%;
+  }
+
+  .settings-tabs .seg button {
+    flex: 0 1 auto;
+  }
+
+  .settings .input,
+  .settings .select,
+  .settings .field__labelrow,
+  .setting-range {
+    max-width: none;
+  }
+
+  .settings .input[type="number"] {
+    max-width: 7.5rem;
+  }
+
+  .settings-savebar {
+    padding: var(--s-2) var(--s-3);
+  }
+
+  .settings-savebar .btn {
+    flex: 1 1 auto;
+  }
+
+  #settings-status {
+    flex-basis: 100%;
   }
 
   .side {
