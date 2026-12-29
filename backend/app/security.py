@@ -39,7 +39,10 @@ def validate_immich_api_base(value: str) -> str:
     if (parts.scheme or "").lower() not in _ORIGIN_SCHEMES:
         raise ValueError("must be an http:// or https:// URL")
     if parts.auth is not None:
-        raise ValueError("must not include a username or password")
+        raise ValueError(
+            "must not include a username or password; remove them from the URL "
+            "and use a reverse proxy or separate authentication if needed"
+        )
     if not parts.host:
         raise ValueError("must include a host")
     if "%" in parts.host:

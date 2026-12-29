@@ -5,7 +5,7 @@
 const SETTINGS_FIELDS = {
   immich_api_base: {
     description:
-      "Must include the /api suffix; Immich's API lives under that path, and omitting it returns an unhelpful 404. Changing it clears the saved API key, so enter the key again for the new server.",
+      "Must include the /api suffix; Immich's API lives under that path, and omitting it returns an unhelpful 404. Do not include a username or password in the URL. Changing it clears the saved API key, so enter the key again for the new server.",
     default: "none",
     example: "e.g. https://photos.example.com/api",
   },

@@ -50,6 +50,11 @@ class TestValidateImmichApiBase:
     def test_empty_allowed_for_clearing(self):
         assert validate_immich_api_base("   ") == ""
 
+    def test_userinfo_error_explains_how_to_fix(self):
+        with pytest.raises(ValueError, match="remove them from the URL") as exc_info:
+            validate_immich_api_base("https://user:pass@saved-host/api")
+        assert "username or password" in str(exc_info.value)
+
 
 class TestNormalizeImmichApiBase:
     def test_case_default_port_and_trailing_slash_are_trivial(self):
