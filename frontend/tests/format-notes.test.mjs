@@ -1,5 +1,5 @@
 /** Guards the format compatibility note: every target format offered in the
- * selector needs a note, the README link has to resolve, and an unknown
+ * selector needs a note, the documentation link has to resolve, and an unknown
  * format must render nothing instead of "undefined".
  *
  * The frontend is plain browser scripts, so settings-fields.js is evaluated in
@@ -14,7 +14,7 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 const fieldsSource = read("../js/settings-fields.js");
 const panelSource = read("../js/settings-panel.js");
-const readme = read("../../README.md");
+const formatsDoc = read("../../docs/guide/formats.md");
 
 const sandbox = vm.createContext({});
 const { FORMAT_NOTES, formatNote } = vm.runInContext(
@@ -63,18 +63,14 @@ test("notes state lossless vs re-encode and name a viewer", () => {
 test("formatNote renders the note, a link, and nothing for unknown formats", () => {
   const html = formatNote("jxl");
   assert.match(html, /class="field__hint"/);
-  assert.match(html, /href="[^"]*#image-formats"/);
+  assert.match(
+    html,
+    /href="https:\/\/fabianwimberger\.github\.io\/immich-convert-originals\/guide\/formats\/"/
+  );
   assert.equal(formatNote("png"), "");
   assert.equal(formatNote(undefined), "");
 });
 
-test("the linked README section exists", () => {
-  const anchors = [...readme.matchAll(/^#{1,6}\s+(.+)$/gm)].map((m) =>
-    m[1]
-      .toLowerCase()
-      .replace(/[^\w\s-]/g, "")
-      .trim()
-      .replace(/\s+/g, "-")
-  );
-  assert.ok(anchors.includes("image-formats"), "README lacks an Image formats section");
+test("the linked Image Formats page exists", () => {
+  assert.match(formatsDoc, /^# Image Formats$/m);
 });
