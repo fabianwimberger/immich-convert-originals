@@ -177,6 +177,14 @@ class TestUpdateSettings:
         resp = await client.put("/api/settings", json={"image_cjxl_args": "-a\u0000b"})
         assert resp.status_code == 422
 
+    async def test_api_base_is_trimmed_on_save(self, client):
+        resp = await client.put(
+            "/api/settings",
+            json={"immich_api_base": "  https://photos.example.com/api/  "},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["immich_api_base"] == "https://photos.example.com/api/"
+
     async def test_changing_api_base_clears_stored_key(self, client):
         await client.put(
             "/api/settings",

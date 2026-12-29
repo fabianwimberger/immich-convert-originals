@@ -14,13 +14,11 @@ def validate_immich_api_base(value: str) -> str:
     Empty strings are allowed here so the value can be cleared; callers that
     need a connection check for emptiness themselves.
     """
-    if value == "":
-        return value
-    if any(ord(ch) < 0x20 or ch == " " for ch in value.strip()):
-        raise ValueError("must not contain whitespace or control characters")
     candidate = value.strip()
     if not candidate:
         return ""
+    if any(ord(ch) < 0x20 or ch == 0x7F or ch.isspace() for ch in candidate):
+        raise ValueError("must not contain whitespace or control characters")
     parts = urlsplit(candidate)
     if parts.scheme.lower() not in ("http", "https"):
         raise ValueError("must be an http:// or https:// URL")
@@ -30,7 +28,7 @@ def validate_immich_api_base(value: str) -> str:
         parts.port
     except ValueError as exc:
         raise ValueError("has an invalid port") from exc
-    return value
+    return candidate
 
 
 def normalize_immich_api_base(value: str) -> str:
