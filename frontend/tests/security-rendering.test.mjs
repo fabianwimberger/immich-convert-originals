@@ -200,3 +200,57 @@ test("Status bar escapes a malformed configured host", () => {
   assert.doesNotMatch(elements.statusbar.innerHTML, /<img src=x/);
   assert.match(elements.statusbar.innerHTML, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
 });
+
+test("SettingsPanel shows the clear-key notice and reports a cleared key", async () => {
+  const calls = [];
+  const statusEl = { textContent: "", className: "" };
+  const baseInput = { value: "https://new.example.com/api" };
+  const keyInput = { value: "" };
+  const allowSsl = { checked: false };
+  const notice = { hidden: true };
+  const sandbox = vm.createContext({
+    URL,
+    window: {},
+    api: {
+      async put(path, body) {
+        calls.push({ path, body });
+        return {
+          immich_api_base: "https://new.example.com/api",
+          immich_api_key_set: false,
+        };
+      },
+    },
+  });
+  const { SettingsPanel } = vm.runInContext(
+    `${settingsFields}\n${read("../js/settings-panel.js")}\n;({ SettingsPanel });`,
+    sandbox
+  );
+  const root = {
+    querySelector(selector) {
+      if (selector === "#set-api-base") return baseInput;
+      if (selector === "#set-api-key") return keyInput;
+      if (selector === "#set-allow-insecure-ssl") return allowSsl;
+      if (selector === "#api-base-key-notice") return notice;
+      if (selector === "#connection-status") return statusEl;
+      return null;
+    },
+  };
+  const panel = new SettingsPanel(root);
+  panel.settings = { immich_api_base: "https://old.example.com/api/" };
+  panel.render = () => {};
+  panel.updateApiBaseNotice();
+  assert.equal(notice.hidden, false);
+
+  baseInput.value = "https://old.example.com/api";
+  panel.updateApiBaseNotice();
+  assert.equal(notice.hidden, true);
+
+  baseInput.value = "https://new.example.com/api/";
+  await panel.saveConnection();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/settings");
+  assert.equal(calls[0].body.immich_api_base, "https://new.example.com/api/");
+  assert.equal("immich_api_key" in calls[0].body, false);
+  assert.match(statusEl.textContent, /cleared/);
+  assert.equal(statusEl.className, "status status--warn");
+});
