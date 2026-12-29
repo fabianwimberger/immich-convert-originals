@@ -15,21 +15,12 @@ import requests
 from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 
+from app.security import effective_port
+
 logger = logging.getLogger(__name__)
 
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 _MAX_REDIRECTS = 10
-
-
-def _effective_port(parts) -> int | None:
-    if parts.port is not None:
-        return parts.port
-    scheme = (parts.scheme or "").lower()
-    if scheme == "http":
-        return 80
-    if scheme == "https":
-        return 443
-    return None
 
 
 def _is_same_host_redirect(source_url: str, target_url: str) -> bool:
@@ -56,11 +47,13 @@ def _is_same_host_redirect(source_url: str, target_url: str) -> bool:
     source_scheme = (source.scheme or "").lower()
     target_scheme = (target.scheme or "").lower()
     if source_scheme == target_scheme:
-        return _effective_port(source) == _effective_port(target)
-    if source_scheme == "http" and target_scheme == "https":
-        return _effective_port(source) == _effective_port(target) or (
-            source.port is None and target.port is None
+        return effective_port(source_scheme, source.port) == effective_port(
+            target_scheme, target.port
         )
+    if source_scheme == "http" and target_scheme == "https":
+        return effective_port(source_scheme, source.port) == effective_port(
+            target_scheme, target.port
+        ) or (source.port is None and target.port is None)
     return False
 
 

@@ -118,8 +118,58 @@ def _parse_host_header(host_header: str, scheme: str) -> tuple[str, int | None] 
     return parts.host.lower(), parts.port
 
 
-def _effective_port(scheme: str, port: int | None) -> int | None:
-    return port if port is not None else _DEFAULT_PORTS.get(scheme)
+def effective_port(scheme: str, port: int | None) -> int | None:
+    """Port with the scheme's default filled in (None for unknown schemes)."""
+    return port if port is not None else _DEFAULT_PORTS.get(scheme.lower())
+
+
+def normalize_origin(origin: str) -> str | None:
+    """Canonical serialisation of an http(s) origin, or None if invalid.
+
+    Matches browser Origin serialisation: lowercase scheme/host, default ports
+    dropped, IPv6 hosts bracketed and a trailing slash accepted in config.
+    """
+    parsed = _parse_origin(origin)
+    if parsed is None:
+        return None
+    scheme, host, port = parsed
+    host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    if port is not None and port != _DEFAULT_PORTS.get(scheme):
+        return f"{scheme}://{host_part}:{port}"
+    return f"{scheme}://{host_part}"
+
+
+def origin_allowed_by_cors(origin: str, allowed_origins: Sequence[str]) -> bool:
+    """Whether an Origin matches an entry in CORS_ORIGINS.
+
+    Compared by parsed scheme/host/effective port so common config spellings
+    (trailing slash, uppercase host, explicit default port) behave the same
+    for state-changing requests as for CORS preflight.
+    """
+    parsed = _parse_origin(origin)
+    if parsed is None:
+        return False
+    origin_key = (
+        parsed[0],
+        parsed[1],
+        effective_port(parsed[0], parsed[2]),
+    )
+    for allowed in allowed_origins:
+        value = str(allowed).strip()
+        if not value:
+            continue
+        if value == "*":
+            return True
+        parsed_allowed = _parse_origin(value)
+        if parsed_allowed is None:
+            continue
+        if origin_key == (
+            parsed_allowed[0],
+            parsed_allowed[1],
+            effective_port(parsed_allowed[0], parsed_allowed[2]),
+        ):
+            return True
+    return False
 
 
 def request_origin_schemes(
@@ -129,7 +179,8 @@ def request_origin_schemes(
 
     Behind a TLS-terminating reverse proxy the ASGI scheme can still be http
     even though the browser's Origin is https; X-Forwarded-Proto covers that
-    without requiring a proxy-specific deployment setting.
+    without requiring a proxy-specific deployment setting. Proxies such as
+    Traefik send wss/ws for WebSocket upgrades, which map to https/http.
     """
     normalized = _SCHEME_FROM_WEBSOCKET.get(
         request_scheme.lower(), request_scheme.lower()
@@ -137,8 +188,9 @@ def request_origin_schemes(
     schemes = {normalized} if normalized in _ORIGIN_SCHEMES else set()
     if forwarded_proto:
         first = forwarded_proto.split(",", 1)[0].strip().lower()
-        if first in _ORIGIN_SCHEMES:
-            schemes.add(first)
+        mapped = _SCHEME_FROM_WEBSOCKET.get(first, first)
+        if mapped in _ORIGIN_SCHEMES:
+            schemes.add(mapped)
     return schemes
 
 
@@ -150,7 +202,7 @@ def origin_matches_request(
     if parsed is None:
         return False
     origin_scheme, origin_host, origin_port = parsed
-    origin_effective_port = _effective_port(origin_scheme, origin_port)
+    origin_effective_port = effective_port(origin_scheme, origin_port)
     for scheme in schemes:
         if scheme not in _ORIGIN_SCHEMES or scheme != origin_scheme:
             continue
@@ -160,7 +212,7 @@ def origin_matches_request(
         expected_host, expected_port = expected
         if origin_host != expected_host:
             continue
-        if origin_effective_port == _effective_port(scheme, expected_port):
+        if origin_effective_port == effective_port(scheme, expected_port):
             return True
     return False
 

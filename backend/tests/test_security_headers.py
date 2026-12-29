@@ -49,7 +49,7 @@ class TestSecurityHeaders:
 
 
 class TestDocsCspExemption:
-    async def test_swagger_and_redoc_skip_strict_csp(self, client):
+    async def test_swagger_and_redoc_skip_csp(self, client):
         for path in ("/docs", "/redoc", "/openapi.json"):
             resp = await client.get(path)
             assert resp.status_code == 200, path
@@ -127,6 +127,78 @@ class TestCrossSiteRequestChecks:
             "/api/health", headers={"Origin": "http://evil.example"}
         )
         assert resp.status_code == 200
+
+    async def test_origin_in_cors_origins_is_allowed_for_writes(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://App.Example.com:443/"])
+        resp = await client.put(
+            "/api/settings",
+            json={},
+            headers={"Origin": "https://app.example.com"},
+        )
+        assert resp.status_code == 200
+
+        default_port = await client.put(
+            "/api/settings",
+            json={},
+            headers={"Origin": "https://app.example.com:443"},
+        )
+        assert default_port.status_code == 200
+
+    async def test_sec_fetch_site_same_origin_is_allowed(self, client):
+        resp = await client.put(
+            "/api/settings",
+            json={},
+            headers={
+                "Origin": "https://public.example.com",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        assert resp.status_code == 200
+
+    async def test_sec_fetch_site_cross_site_is_blocked(self, client):
+        without_origin = await client.post(
+            "/api/settings/test-connection",
+            json={},
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        assert without_origin.status_code == 403
+
+        even_same_origin = await client.post(
+            "/api/settings/test-connection",
+            json={},
+            headers={
+                "Origin": "http://test",
+                "Sec-Fetch-Site": "cross-site",
+            },
+        )
+        assert even_same_origin.status_code == 403
+
+    async def test_sec_fetch_site_cross_site_allowed_when_cors_origin_configured(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://app.example.com"])
+        resp = await client.post(
+            "/api/settings/test-connection",
+            json={},
+            headers={
+                "Origin": "https://app.example.com",
+                "Sec-Fetch-Site": "cross-site",
+            },
+        )
+        assert resp.status_code == 200
+
+    async def test_sec_fetch_site_same_site_still_checks_origin(self, client):
+        resp = await client.post(
+            "/api/settings/test-connection",
+            json={},
+            headers={
+                "Origin": "http://evil.example",
+                "Sec-Fetch-Site": "same-site",
+            },
+        )
+        assert resp.status_code == 403
 
 
 class TestOptionalTrustedHosts:

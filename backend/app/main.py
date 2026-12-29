@@ -14,6 +14,8 @@ from app.config import settings
 from app.security import (
     host_is_allowed,
     is_state_changing_method,
+    normalize_origin,
+    origin_allowed_by_cors,
     origin_matches_request,
     referer_matches_request,
     request_origin_schemes,
@@ -58,10 +60,25 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+def _normalized_cors_origins(origins: list[str]) -> list[str]:
+    normalized = []
+    for origin in origins:
+        value = str(origin).strip()
+        if not value:
+            continue
+        if value == "*":
+            normalized.append("*")
+            continue
+        canonical = normalize_origin(value)
+        normalized.append(canonical if canonical is not None else value)
+    return normalized
+
+
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=_normalized_cors_origins(settings.CORS_ORIGINS),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -69,7 +86,9 @@ app.add_middleware(
 
 # The frontend is plain scripts/CSS served from this origin. Inline styles are
 # still used for a few conditional layout attributes, so style-src keeps
-# 'unsafe-inline'; scripts stay strictly same-origin with no inline handlers.
+# 'unsafe-inline'; scripts are limited to same-origin files with no inline
+# handlers. connect-src allows ws:/wss: to any host because the UI can talk
+# to a WebSocket through the same reverse proxy.
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -86,7 +105,7 @@ CONTENT_SECURITY_POLICY = (
 
 def _is_docs_path(path: str) -> bool:
     # Swagger UI and ReDoc load their scripts/styles from a CDN and inline
-    # their bootstrap config, so the strict app CSP would break them.
+    # their bootstrap config, so the app CSP would break them.
     return (
         path == "/openapi.json"
         or path == "/docs"
@@ -97,13 +116,25 @@ def _is_docs_path(path: str) -> bool:
 
 
 def _is_cross_site_request(request: Request) -> bool:
+    # Browser metadata: reliable behind proxies that rewrite Host or omit
+    # X-Forwarded-Proto.
+    fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if fetch_site == "same-origin":
+        return False
+
     host = request.headers.get("host", "")
     schemes = request_origin_schemes(
         request.url.scheme, request.headers.get("x-forwarded-proto")
     )
     origin = request.headers.get("origin")
     if origin is not None:
+        if origin_allowed_by_cors(origin, settings.CORS_ORIGINS):
+            return False
+        if fetch_site == "cross-site":
+            return True
         return not origin_matches_request(origin, schemes, host)
+    if fetch_site == "cross-site":
+        return True
     referer = request.headers.get("referer")
     if referer is not None:
         return not referer_matches_request(referer, schemes, host)
