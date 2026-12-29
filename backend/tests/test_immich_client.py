@@ -67,6 +67,7 @@ class TestSslVerification:
 
     def test_api_requests_can_skip_certificate_verification(self, client):
         client._verify_ssl = False
+        assert client.verify_ssl is False
         response = requests.Response()
         response.status_code = 200
         with patch.object(
@@ -250,6 +251,193 @@ class TestRequestWithRetry:
         )
         with pytest.raises(RuntimeError, match="Request failed"):
             client._request_with_retry("GET", "https://example.com/api/test")
+
+
+class TestRedirects:
+    @responses.activate
+    def test_same_host_redirect_keeps_api_key(self, client):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": "/api/new"},
+        )
+        responses.add(
+            responses.GET,
+            "https://example.com/api/new",
+            json={"ok": True},
+        )
+        response = client._request_with_retry("GET", "https://example.com/api/old")
+        assert response.status_code == 200
+        assert response.json() == {"ok": True}
+        assert len(responses.calls) == 2
+        assert responses.calls[1].request.headers["x-api-key"] == "test_key"
+
+    @responses.activate
+    def test_http_to_https_same_host_upgrade_is_followed(self, client):
+        responses.add(
+            responses.GET,
+            "http://example.com/api/old",
+            status=301,
+            headers={"Location": "https://example.com/api/new"},
+        )
+        responses.add(
+            responses.GET,
+            "https://example.com/api/new",
+            json={"ok": True},
+        )
+        response = client._request_with_retry("GET", "http://example.com/api/old")
+        assert response.status_code == 200
+        assert len(responses.calls) == 2
+
+    @responses.activate
+    def test_cross_host_redirect_is_refused_before_second_request(self, client):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": "https://evil.example/api/new"},
+        )
+        responses.add(
+            responses.GET,
+            "https://evil.example/api/new",
+            json={"stolen": True},
+        )
+        with pytest.raises(RuntimeError, match="different origin"):
+            client._request_with_retry("GET", "https://example.com/api/old")
+        assert len(responses.calls) == 1
+        assert "evil.example" not in responses.calls[0].request.url
+
+    @responses.activate
+    def test_same_host_different_port_is_refused(self, client):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": "https://example.com:8443/api/new"},
+        )
+        with pytest.raises(RuntimeError, match="different origin"):
+            client._request_with_retry("GET", "https://example.com/api/old")
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_https_downgrade_to_http_is_refused(self, client):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": "http://example.com/api/new"},
+        )
+        with pytest.raises(RuntimeError, match="different origin"):
+            client._request_with_retry("GET", "https://example.com/api/old")
+        assert len(responses.calls) == 1
+
+    @pytest.mark.parametrize(
+        "location,expected",
+        [
+            ("/api/new", "https://example.com/api/new"),
+            ("/api/new?existing=1", "https://example.com/api/new?existing=1"),
+        ],
+    )
+    def test_redirect_drops_query_params_after_first_hop(self, location, expected):
+        calls = []
+
+        def send(method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            response = requests.Response()
+            response.url = url
+            if len(calls) == 1:
+                response.status_code = 302
+                response.headers["Location"] = location
+            else:
+                response.status_code = 200
+            response._content = b"{}"
+            response._content_consumed = True
+            return response
+
+        response = ImmichClient._send_with_redirects(
+            send,
+            "GET",
+            "https://example.com/api/old",
+            headers={"x-api-key": "test_key"},
+            timeout=(1, 1),
+            verify=True,
+            body={"params": {"size": "thumbnail"}},
+        )
+        assert response.status_code == 200
+        assert calls[0][2]["params"] == {"size": "thumbnail"}
+        assert "params" not in calls[1][2]
+        assert calls[1][1] == expected
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "https://evil\\@example.com/api/new",
+            "https://user@example.com/api/new",
+        ],
+    )
+    @responses.activate
+    def test_redirect_with_backslash_or_userinfo_is_refused(self, client, location):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": location},
+        )
+        with pytest.raises(RuntimeError, match="different origin"):
+            client._request_with_retry("GET", "https://example.com/api/old")
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_upload_cross_host_redirect_is_refused(self, client, tmp_path):
+        responses.add(
+            responses.POST,
+            "https://example.com/api/assets",
+            status=307,
+            headers={"Location": "https://evil.example/api/assets"},
+        )
+        responses.add(
+            responses.POST,
+            "https://evil.example/api/assets",
+            json={"id": "new-asset"},
+            status=201,
+        )
+        file_path = tmp_path / "upload.bin"
+        file_path.write_bytes(b"data")
+        asset_id, error = client.upload_asset(
+            file_path=str(file_path),
+            file_created_at="2023-01-01T00:00:00Z",
+            file_modified_at="2023-01-01T00:00:00Z",
+        )
+        assert asset_id is None
+        assert "different origin" in error
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_upload_same_host_redirect_is_followed(self, client, tmp_path):
+        responses.add(
+            responses.POST,
+            "https://example.com/api/assets",
+            status=307,
+            headers={"Location": "/api/v2/assets"},
+        )
+        responses.add(
+            responses.POST,
+            "https://example.com/api/v2/assets",
+            json={"id": "new-asset"},
+            status=201,
+        )
+        file_path = tmp_path / "upload.bin"
+        file_path.write_bytes(b"data")
+        asset_id, error = client.upload_asset(
+            file_path=str(file_path),
+            file_created_at="2023-01-01T00:00:00Z",
+            file_modified_at="2023-01-01T00:00:00Z",
+        )
+        assert asset_id == "new-asset"
+        assert error is None
+        assert len(responses.calls) == 2
+        assert responses.calls[1].request.headers["x-api-key"] == "test_key"
 
 
 SEARCH_URL = "https://example.com/api/search/metadata"
@@ -583,6 +771,13 @@ class TestGetThumbnail:
         content, content_type, error = client.get_thumbnail("a1")
         assert content is None
         assert "HTTP 404" in error
+
+    @pytest.mark.parametrize("asset_id", ["abc?bar=1", "abc#foo", "a/b", "a%2Fb"])
+    @responses.activate
+    def test_rejects_unsafe_asset_id(self, client, asset_id):
+        with pytest.raises(ValueError, match="Unsafe asset ID"):
+            client.get_thumbnail(asset_id)
+        assert len(responses.calls) == 0
 
     @responses.activate
     def test_exception_returns_error(self, client, monkeypatch):

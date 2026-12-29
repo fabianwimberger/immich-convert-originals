@@ -43,7 +43,7 @@ class RunHistory {
           <tr class="run-row" data-id="${r.id}" tabindex="0">
             <td>#${r.id}${r.dry_run ? ' <span class="muted small">dry run</span>' : ""}</td>
             <td><span class="${runStatusClass(r.status)}">${prettyRunStatus(r.status)}</span></td>
-            <td class="col-wide">${new Date(r.created_at).toLocaleString()}</td>
+            <td class="col-wide">${escapeHtml(new Date(r.created_at).toLocaleString())}</td>
             <td>
               <span class="run-bar">
                 <span class="bar"><span style="width:${pct}%"></span></span>
@@ -131,12 +131,12 @@ class RunHistory {
       .map(
         (o) => `
           <tr>
-            <td>${o.filename}</td>
+            <td>${escapeHtml(o.filename)}</td>
             <td><span class="${statusClass(o.status)}">${prettyStatus(o.status)}</span></td>
-            <td class="col-wide">${o.target_format || ""}</td>
+            <td class="col-wide">${escapeHtml(o.target_format || "")}</td>
             <td class="col-wide r num">${o.input_bytes ? `${fmtBytes(o.input_bytes)} &rarr; ${fmtBytes(o.output_bytes)}` : ""}</td>
             <td class="r num">${savedLabel(o.input_bytes, o.output_bytes)}</td>
-            <td class="col-wide wrap">${o.error || ""}</td>
+            <td class="col-wide wrap">${escapeHtml(o.error || "")}</td>
           </tr>
         `
       )

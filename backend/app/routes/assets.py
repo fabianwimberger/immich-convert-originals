@@ -9,6 +9,7 @@ from fastapi.responses import Response
 
 from app.dependencies import get_immich_client
 from app.models.schemas import AssetItem, AssetListResponse
+from app.security import validate_asset_id
 from app.services.immich_client import Asset, ImmichClient
 
 from collections import OrderedDict
@@ -42,25 +43,62 @@ def _to_item(asset: Asset) -> AssetItem:
 
 
 # Thumbnails are stable per asset id and tiny (~4 KB): keep recent ones in
-# memory so paging back or re-browsing never re-hits Immich. The browser
-# additionally caches them for a day (see get_thumbnail).
+# memory so paging back or re-browsing never re-hits Immich. The cache key
+# includes the server origin, TLS mode and API key so changing settings never
+# serves a thumbnail from another Immich server or account.
+_ThumbnailKey = tuple[str, str, bool, str]
 _THUMBNAIL_CACHE_SIZE = 5000
-_thumbnail_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+_thumbnail_cache: OrderedDict[_ThumbnailKey, tuple[bytes, str]] = OrderedDict()
 _thumbnail_cache_lock = Lock()
 
+_SAFE_IMAGE_CONTENT_TYPES = frozenset(
+    {
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+        "image/avif",
+        "image/heic",
+        "image/heif",
+        "image/jxl",
+        "image/bmp",
+        "image/tiff",
+    }
+)
 
-def _cached_thumbnail(asset_id: str) -> tuple[bytes, str] | None:
+
+def _api_key_hash(api_key: str) -> str:
+    return hashlib.sha256(api_key.encode()).hexdigest()
+
+
+def _thumbnail_cache_key(client: ImmichClient, asset_id: str) -> _ThumbnailKey:
+    return (
+        client.api_base,
+        _api_key_hash(client.api_key),
+        client.verify_ssl,
+        asset_id,
+    )
+
+
+def _safe_image_content_type(content_type: str | None) -> str:
+    base_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if base_type in _SAFE_IMAGE_CONTENT_TYPES:
+        return base_type
+    return "application/octet-stream"
+
+
+def _cached_thumbnail(key: _ThumbnailKey) -> tuple[bytes, str] | None:
     with _thumbnail_cache_lock:
-        entry = _thumbnail_cache.get(asset_id)
+        entry = _thumbnail_cache.get(key)
         if entry is not None:
-            _thumbnail_cache.move_to_end(asset_id)
+            _thumbnail_cache.move_to_end(key)
         return entry
 
 
-def _store_thumbnail(asset_id: str, content: bytes, content_type: str) -> None:
+def _store_thumbnail(key: _ThumbnailKey, content: bytes, content_type: str) -> None:
     with _thumbnail_cache_lock:
-        _thumbnail_cache[asset_id] = (content, content_type)
-        _thumbnail_cache.move_to_end(asset_id)
+        _thumbnail_cache[key] = (content, content_type)
+        _thumbnail_cache.move_to_end(key)
         while len(_thumbnail_cache) > _THUMBNAIL_CACHE_SIZE:
             _thumbnail_cache.popitem(last=False)
 
@@ -211,8 +249,12 @@ async def list_assets(
             # Cursors are positions in one account's library: keep them per
             # server and API key, so switching accounts never reuses another
             # account's page boundaries.
-            account = hashlib.sha256(client.api_key.encode()).hexdigest()
-            query_key = (client.api_base, account, size, *sorted(filters.items()))
+            query_key = (
+                client.api_base,
+                _api_key_hash(client.api_key),
+                size,
+                *sorted(filters.items()),
+            )
             page_assets, has_more = await asyncio.to_thread(
                 _search_page, client, query_key, page, size, filters
             )
@@ -232,7 +274,12 @@ async def list_assets(
 async def get_thumbnail(
     asset_id: str, client: ImmichClient = Depends(get_immich_client)
 ):
-    cached = _cached_thumbnail(asset_id)
+    try:
+        validate_asset_id(asset_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    cache_key = _thumbnail_cache_key(client, asset_id)
+    cached = _cached_thumbnail(cache_key)
     if cached is None:
         content, content_type, error = await asyncio.to_thread(
             client.get_thumbnail, asset_id
@@ -241,11 +288,15 @@ async def get_thumbnail(
             raise HTTPException(
                 status_code=502, detail=error or "Thumbnail unavailable"
             )
-        _store_thumbnail(asset_id, content, content_type or "image/jpeg")
+        safe_content_type = _safe_image_content_type(content_type)
+        _store_thumbnail(cache_key, content, safe_content_type)
     else:
-        content, content_type = cached
+        content, safe_content_type = cached
     return Response(
         content=content,
-        media_type=content_type,
-        headers={"Cache-Control": "public, max-age=86400, immutable"},
+        media_type=safe_content_type,
+        # Private because the proxy serves the configured user's library, but
+        # cacheable for a day so the browser prefetcher actually warms it.
+        # Cache keys include server origin, TLS mode, API key and asset UUID.
+        headers={"Cache-Control": "private, max-age=86400"},
     )

@@ -128,7 +128,7 @@ class LiveStrip {
     const current = this.asset
       ? `
         <div class="live__row">
-          <span class="live__name" title="${this.asset.filename}">${this.asset.filename}</span>
+          <span class="live__name" title="${escapeHtml(this.asset.filename)}">${escapeHtml(this.asset.filename)}</span>
           <span class="${statusClass(this.asset.status)}">${prettyStatus(this.asset.status)}</span>
         </div>
         <ol class="steps" role="list">${steps}</ol>

@@ -5,7 +5,7 @@
 const SETTINGS_FIELDS = {
   immich_api_base: {
     description:
-      "Must include the /api suffix; Immich's API lives under that path, and omitting it returns an unhelpful 404.",
+      "Must include the /api suffix; Immich's API lives under that path, and omitting it returns an unhelpful 404. Do not include a username or password in the URL. Changing it clears the saved API key, so enter the key again for the new server.",
     default: "none",
     example: "e.g. https://photos.example.com/api",
   },
@@ -275,4 +275,29 @@ function readVideoCodecCheckboxes(root, idPrefix) {
   )
     .map(([value]) => value)
     .join(",");
+}
+
+/** Mirrors the backend's URL comparison: trailing slashes, host case and
+ * default ports do not make a different API base. Backslashes and embedded
+ * credentials are rejected by the backend, so never normalize them into a
+ * match for a plain URL. */
+function normalizeApiBase(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  if (raw.includes("\\")) return raw.replace(/\/+$/, "");
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return raw.replace(/\/+$/, "");
+    }
+    if (url.username || url.password) return raw.replace(/\/+$/, "");
+    const path = url.pathname.replace(/\/+$/, "");
+    return `${url.protocol}//${url.host.toLowerCase()}${path}${url.search}`;
+  } catch (_) {
+    return raw.replace(/\/+$/, "");
+  }
+}
+
+function apiBaseChanged(current, saved) {
+  return normalizeApiBase(current) !== normalizeApiBase(saved);
 }

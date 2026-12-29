@@ -378,7 +378,8 @@ class TestThumbnail:
         assert resp.status_code == 200
         assert resp.content == b"fake-image-bytes"
         assert resp.headers["content-type"] == "image/jpeg"
-        assert resp.headers["cache-control"] == "public, max-age=86400, immutable"
+        assert resp.headers["cache-control"] == "private, max-age=86400"
+        assert resp.headers["x-content-type-options"] == "nosniff"
 
     @responses.activate
     async def test_second_request_served_from_cache(self, client):
@@ -410,10 +411,10 @@ class TestThumbnail:
             )
             resp = await client.get(f"/api/assets/{asset_id}/thumbnail")
             assert resp.status_code == 200
-        assert set(assets_route._thumbnail_cache) == {"a2", "a3"}
+        assert {key[-1] for key in assets_route._thumbnail_cache} == {"a2", "a3"}
 
     @responses.activate
-    async def test_missing_content_type_defaults_to_jpeg(self, client):
+    async def test_missing_content_type_falls_back_to_octet_stream(self, client):
         await _configure_connection(client)
         responses.add(
             responses.GET,
@@ -423,7 +424,113 @@ class TestThumbnail:
         )
         resp = await client.get("/api/assets/a1/thumbnail")
         assert resp.status_code == 200
-        assert resp.headers["content-type"] == "image/jpeg"
+        assert resp.headers["content-type"] == "application/octet-stream"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    @responses.activate
+    async def test_unsafe_upstream_content_type_rejected(self, client):
+        await _configure_connection(client)
+        responses.add(
+            responses.GET,
+            "https://immich.example.com/api/assets/a1/thumbnail",
+            body=b"<script>alert(1)</script>",
+            content_type="text/html",
+        )
+        resp = await client.get("/api/assets/a1/thumbnail")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "application/octet-stream"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    @responses.activate
+    async def test_cache_is_scoped_to_the_configured_server(self, client):
+        await _configure_connection(client)
+        responses.add(
+            responses.GET,
+            "https://immich.example.com/api/assets/a1/thumbnail",
+            body=b"old-server",
+            content_type="image/jpeg",
+        )
+        responses.add(
+            responses.GET,
+            "https://other.example.com/api/assets/a1/thumbnail",
+            body=b"new-server",
+            content_type="image/png",
+        )
+        first = await client.get("/api/assets/a1/thumbnail")
+        assert first.content == b"old-server"
+
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://other.example.com/api/",
+                "immich_api_key": "key",
+            },
+        )
+        second = await client.get("/api/assets/a1/thumbnail")
+        assert second.content == b"new-server"
+        assert second.headers["content-type"] == "image/png"
+        assert len(responses.calls) == 2
+        assert len(assets_route._thumbnail_cache) == 2
+
+    @responses.activate
+    @pytest.mark.parametrize(
+        "asset_id_path",
+        ["abc%3Fbar=1", "abc%23foo", "abc%2Fdef"],
+    )
+    async def test_invalid_asset_id_never_reaches_upstream(self, client, asset_id_path):
+        await _configure_connection(client)
+        resp = await client.get(f"/api/assets/{asset_id_path}/thumbnail")
+        assert resp.status_code in (400, 404)
+        assert len(responses.calls) == 0
+
+    @responses.activate
+    async def test_uuid_style_asset_id_is_proxied(self, client):
+        await _configure_connection(client)
+        asset_id = "a1b2c3d4-e5f6-4789-abcd-0123456789ab"
+        responses.add(
+            responses.GET,
+            f"https://immich.example.com/api/assets/{asset_id}/thumbnail",
+            body=b"fake-image-bytes",
+            content_type="image/jpeg",
+        )
+        resp = await client.get(f"/api/assets/{asset_id}/thumbnail")
+        assert resp.status_code == 200
+        assert resp.content == b"fake-image-bytes"
+        assert len(responses.calls) == 1
+        assert responses.calls[0].request.url.startswith(
+            f"https://immich.example.com/api/assets/{asset_id}/thumbnail?"
+        )
+
+    @responses.activate
+    async def test_cache_is_scoped_to_the_configured_api_key(self, client):
+        await _configure_connection(client)
+        responses.add(
+            responses.GET,
+            "https://immich.example.com/api/assets/a1/thumbnail",
+            body=b"old-account",
+            content_type="image/jpeg",
+        )
+        responses.add(
+            responses.GET,
+            "https://immich.example.com/api/assets/a1/thumbnail",
+            body=b"new-account",
+            content_type="image/png",
+        )
+        first = await client.get("/api/assets/a1/thumbnail")
+        assert first.content == b"old-account"
+
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://immich.example.com/api/",
+                "immich_api_key": "other-key",
+            },
+        )
+        second = await client.get("/api/assets/a1/thumbnail")
+        assert second.content == b"new-account"
+        assert second.headers["content-type"] == "image/png"
+        assert len(responses.calls) == 2
+        assert len(assets_route._thumbnail_cache) == 2
 
     @responses.activate
     async def test_upstream_failure_returns_502(self, client):

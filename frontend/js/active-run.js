@@ -238,7 +238,7 @@ class ActiveRun {
         <span class="status">${r.skipped_count} skipped</span>
         <span class="status status--fail">${r.failed_count} failed</span>
       </div>
-      ${r.error_message ? `<p class="${statusClass("failed_error")}">${r.error_message}</p>` : ""}
+      ${r.error_message ? `<p class="${statusClass("failed_error")}">${escapeHtml(r.error_message)}</p>` : ""}
       ${applyPreviewHtml(r, { buttonId: "btn-apply-preview", statusId: "apply-preview-status" })}
       ${dryRunApplyNote(r)}
       <div class="actions">
@@ -290,12 +290,12 @@ class ActiveRun {
 
   _rowCells(o) {
     return `
-      <td>${o.filename}</td>
+      <td>${escapeHtml(o.filename)}</td>
       <td><span class="${statusClass(o.status)}">${prettyStatus(o.status)}</span></td>
-      <td class="col-wide">${o.target_format || ""}</td>
+      <td class="col-wide">${escapeHtml(o.target_format || "")}</td>
       <td class="col-wide r num">${o.input_bytes ? `${fmtBytes(o.input_bytes)} &rarr; ${fmtBytes(o.output_bytes)}` : ""}</td>
       <td class="r num">${savedLabel(o.input_bytes, o.output_bytes)}</td>
-      <td class="col-wide wrap">${o.error || ""}</td>
+      <td class="col-wide wrap">${escapeHtml(o.error || "")}</td>
     `;
   }
 

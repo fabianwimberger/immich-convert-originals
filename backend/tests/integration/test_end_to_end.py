@@ -168,9 +168,13 @@ class TestEndToEnd:
         assert err is None and fresh_id
 
         # Point this run's connection at the fault proxy for the upload step.
+        # Changing the base URL clears the saved key, so supply it again.
         await gui_client.put(
             "/api/settings",
-            json={"immich_api_base": upload_fault_api_base},
+            json={
+                "immich_api_base": upload_fault_api_base,
+                "immich_api_key": admin_client.api_key,
+            },
         )
         create_resp = await gui_client.post(
             "/api/runs", json={"asset_ids": [fresh_id], "dry_run": False}

@@ -25,11 +25,11 @@ const RUN_STATUS_LABELS = {
 };
 
 function prettyStatus(status) {
-  return STATUS_LABELS[status] || status.replace(/_/g, " ");
+  return escapeHtml(STATUS_LABELS[status] || String(status ?? "").replace(/_/g, " "));
 }
 
 function prettyRunStatus(status) {
-  return RUN_STATUS_LABELS[status] || status;
+  return escapeHtml(RUN_STATUS_LABELS[status] || status);
 }
 
 function escapeHtml(value) {

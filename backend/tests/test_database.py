@@ -1,10 +1,21 @@
 """Tests for the settings-table upgrade path (no Alembic, see database.py)."""
 
+import os
+import stat
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.database import _sync_settings_columns
+from app.config import settings
+from app.database import _sync_settings_columns, init_db
+
+
+@pytest.mark.asyncio
+async def test_init_db_restricts_database_file_permissions():
+    await init_db()
+    mode = stat.S_IMODE(os.stat(settings.DATABASE_PATH).st_mode)
+    assert mode == 0o600
 
 
 @pytest.mark.asyncio

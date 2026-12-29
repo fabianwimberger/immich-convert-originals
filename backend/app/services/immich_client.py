@@ -9,11 +9,52 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import requests
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
+
+from app.security import effective_port, validate_asset_id
 
 logger = logging.getLogger(__name__)
+
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+_MAX_REDIRECTS = 10
+
+
+def _is_same_host_redirect(source_url: str, target_url: str) -> bool:
+    """Redirects may stay on the same scheme/host/port, or upgrade the same
+    host from http to https. Anything else would hand x-api-key to another
+    origin.
+
+    Parse with urllib3 (what requests actually sends with) and reject
+    backslashes/userinfo, so the checked host is the host that gets the key.
+    """
+    if "\\" in source_url or "\\" in target_url:
+        return False
+    try:
+        source = parse_url(source_url)
+        target = parse_url(target_url)
+    except LocationParseError:
+        return False
+    if source.auth is not None or target.auth is not None:
+        return False
+    if not target.host or (target.scheme or "").lower() not in ("http", "https"):
+        return False
+    if not source.host or source.host.lower() != target.host.lower():
+        return False
+    source_scheme = (source.scheme or "").lower()
+    target_scheme = (target.scheme or "").lower()
+    if source_scheme == target_scheme:
+        return effective_port(source_scheme, source.port) == effective_port(
+            target_scheme, target.port
+        )
+    if source_scheme == "http" and target_scheme == "https":
+        return effective_port(source_scheme, source.port) == effective_port(
+            target_scheme, target.port
+        ) or (source.port is None and target.port is None)
+    return False
 
 
 @dataclass(frozen=True)
@@ -154,6 +195,10 @@ class ImmichClient:
             logger.warning("TLS certificate verification disabled for %s", api_base)
         self._current_user_id: str | None = None
 
+    @property
+    def verify_ssl(self) -> bool:
+        return self._verify_ssl
+
     @classmethod
     def _shared_session(cls) -> requests.Session:
         with cls._session_lock:
@@ -167,6 +212,56 @@ class ImmichClient:
                 cls._session = session
             return cls._session
 
+    @staticmethod
+    def _send_with_redirects(
+        send, method: str, url: str, *, headers, timeout, verify, body=None
+    ) -> requests.Response:
+        """Follow redirects manually so the API key never crosses origins.
+
+        requests keeps custom headers on redirects, so a redirect to another
+        host would leak x-api-key. Same-host redirects (trailing slash, path
+        changes, http->https upgrade) still work.
+        """
+        current_method = method
+        current_url = url
+        current_body = dict(body or {})
+        for _ in range(_MAX_REDIRECTS + 1):
+            response = send(
+                current_method,
+                current_url,
+                headers=headers,
+                timeout=timeout,
+                verify=verify,
+                allow_redirects=False,
+                **current_body,
+            )
+            if response.status_code not in _REDIRECT_STATUSES:
+                return response
+            location = response.headers.get("location")
+            if not location:
+                return response
+            target_url = urljoin(current_url, location)
+            if not _is_same_host_redirect(current_url, target_url):
+                response.close()
+                raise RuntimeError(
+                    "Refusing to follow redirect to a different origin "
+                    f"(scheme, host or port): {target_url}"
+                )
+            if response.status_code == 303 or (
+                response.status_code in (301, 302)
+                and current_method not in ("GET", "HEAD")
+            ):
+                current_method = "GET"
+                for key in ("json", "data", "files"):
+                    current_body.pop(key, None)
+            response.close()
+            current_url = target_url
+            # requests only applies params to the original URL; keeping them
+            # on later hops duplicates query parameters (for example
+            # ?size=thumbnail&size=thumbnail) and can change the redirect target.
+            current_body.pop("params", None)
+        raise RuntimeError("Too many redirects")
+
     def _request_with_retry(self, method: str, url: str, **kwargs) -> requests.Response:
         last_error = None
         extra_headers = kwargs.pop("headers", {})
@@ -176,13 +271,14 @@ class ImmichClient:
         for attempt in range(self.retry_max + 1):
             response = None
             try:
-                response = session.request(
+                response = self._send_with_redirects(
+                    session.request,
                     method,
                     url,
                     headers=merged_headers,
                     timeout=self._timeout,
                     verify=self._verify_ssl,
-                    **kwargs,
+                    body=kwargs,
                 )
 
                 if response.status_code == 401:
@@ -377,14 +473,15 @@ class ImmichClient:
         self, asset_id: str, size: str = "thumbnail"
     ) -> tuple[bytes | None, str | None, str | None]:
         """Fetch a thumbnail image. Returns (content, content_type, error)."""
-        url = urljoin(self.api_base, f"assets/{asset_id}/thumbnail")
+        safe_id = quote(validate_asset_id(asset_id), safe="")
+        url = urljoin(self.api_base, f"assets/{safe_id}/thumbnail")
         try:
             response = self._request_with_retry("GET", url, params={"size": size})
             if response.status_code != 200:
                 return None, None, f"Thumbnail failed: HTTP {response.status_code}"
             return (
                 response.content,
-                response.headers.get("content-type", "image/jpeg"),
+                response.headers.get("content-type"),
                 None,
             )
         except Exception as e:
@@ -527,52 +624,56 @@ class ImmichClient:
 
         upload_filename = filename or os.path.basename(file_path)
         last_error = None
+
+        def send(method: str, request_url: str, **kwargs):
+            if method == "POST":
+                with open(file_path, "rb") as f:
+                    kwargs["files"] = {"assetData": (upload_filename, f)}
+                    return requests.request(method, request_url, **kwargs)
+            return requests.request(method, request_url, **kwargs)
+
         for attempt in range(self.retry_max + 1):
             try:
-                with open(file_path, "rb") as f:
-                    files = {"assetData": (upload_filename, f)}
-                    response = requests.request(
-                        "POST",
-                        url,
-                        headers=self._default_headers,
-                        files=files,
-                        data=data,
-                        timeout=self._upload_timeout,
-                        verify=self._verify_ssl,
-                    )
+                response = self._send_with_redirects(
+                    send,
+                    "POST",
+                    url,
+                    headers=self._default_headers,
+                    timeout=self._upload_timeout,
+                    verify=self._verify_ssl,
+                    body={"data": data},
+                )
 
-                    if response.status_code == 401:
-                        return None, "Authentication failed - check IMMICH_API_KEY"
-                    if response.status_code == 403:
-                        return None, "Forbidden - API key lacks required permissions"
+                if response.status_code == 401:
+                    return None, "Authentication failed - check IMMICH_API_KEY"
+                if response.status_code == 403:
+                    return None, "Forbidden - API key lacks required permissions"
 
-                    if response.status_code == 429 or response.status_code >= 500:
-                        if attempt < self.retry_max:
-                            time.sleep(
-                                self.retry_backoff
-                                * (2**attempt)
-                                * random.uniform(0.5, 1.5)
-                            )
-                            continue
-
-                    if response.status_code in (200, 201):
-                        result = response.json()
-                        asset_id = result.get("id")
-                        if asset_id and result.get("status") == "duplicate":
-                            error = self._restore_if_trashed(asset_id)
-                            if error:
-                                return None, error
-                        return asset_id, None
-                    else:
-                        try:
-                            error_detail = response.json()
-                            error_msg = error_detail.get("message", str(error_detail))
-                        except Exception:
-                            error_msg = response.text or "Unknown error"
-                        return (
-                            None,
-                            f"Upload failed: HTTP {response.status_code} - {error_msg}",
+                if response.status_code == 429 or response.status_code >= 500:
+                    if attempt < self.retry_max:
+                        time.sleep(
+                            self.retry_backoff * (2**attempt) * random.uniform(0.5, 1.5)
                         )
+                        continue
+
+                if response.status_code in (200, 201):
+                    result = response.json()
+                    asset_id = result.get("id")
+                    if asset_id and result.get("status") == "duplicate":
+                        error = self._restore_if_trashed(asset_id)
+                        if error:
+                            return None, error
+                    return asset_id, None
+                else:
+                    try:
+                        error_detail = response.json()
+                        error_msg = error_detail.get("message", str(error_detail))
+                    except Exception:
+                        error_msg = response.text or "Unknown error"
+                    return (
+                        None,
+                        f"Upload failed: HTTP {response.status_code} - {error_msg}",
+                    )
             except requests.RequestException as e:
                 last_error = e
                 if attempt < self.retry_max:

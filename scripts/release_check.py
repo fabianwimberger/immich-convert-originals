@@ -12,6 +12,7 @@ import json
 import re
 import tomllib
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,12 @@ SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1}
 PACKAGE_KINDS = {"os-pkgs": "Alpine packages", "lang-pkgs": "Python packages"}
 PROJECT = "immich-convert-originals"
 VENV = "opt/venv/"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+IMAGE_REF = re.compile(
+    r"(?P<ref>(?:[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?/)?"
+    r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*"
+    r":[A-Za-z0-9_][A-Za-z0-9._-]*)@(?P<digest>sha256:[0-9a-f]{64})"
+)
 
 
 @dataclass(frozen=True)
@@ -179,6 +186,77 @@ def project_version() -> str:
     return value
 
 
+def validate_digest(label: str, value: str) -> None:
+    if not DIGEST.fullmatch(value):
+        raise ValueError(f"Invalid {label} base image digest: {value!r}")
+
+
+def dockerfile_pins(text: str) -> dict[str, str]:
+    """Pinned base image refs (repository:tag) and their digests in a Dockerfile."""
+    pins: dict[str, str] = {}
+    for match in IMAGE_REF.finditer(text):
+        ref, digest = match.group("ref"), match.group("digest")
+        if ref in pins and pins[ref] != digest:
+            raise ValueError(f"Dockerfile pins {ref} to more than one digest")
+        pins[ref] = digest
+    return pins
+
+
+def dockerfile_image_refs() -> list[str]:
+    """Unique pinned base image refs (repository:tag) in the production Dockerfile."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    pins = dockerfile_pins(text)
+    if not pins:
+        raise ValueError("Dockerfile has no pinned base images")
+    return list(pins)
+
+
+def render_dockerfile_pins(text: str, image_digests: Mapping[str, str]) -> str:
+    """Replace every pinned base image digest in text with the supplied digests."""
+    pins = dockerfile_pins(text)
+    if not pins:
+        raise ValueError("Dockerfile has no pinned base images")
+    missing = sorted(ref for ref in pins if ref not in image_digests)
+    if missing:
+        raise ValueError(f"No fresh digest for pinned image(s): {', '.join(missing)}")
+    extra = sorted(ref for ref in image_digests if ref not in pins)
+    if extra:
+        raise ValueError(f"Dockerfile does not pin image(s): {', '.join(extra)}")
+    for ref, digest in image_digests.items():
+        validate_digest(ref, digest)
+    updated = IMAGE_REF.sub(
+        lambda match: (
+            f"{match.group('ref')}@{image_digests[match.group('ref')]}"
+        ),
+        text,
+    )
+    for ref, digest in image_digests.items():
+        if f"{ref}@{digest}" not in updated:
+            raise ValueError(f"Dockerfile still does not pin {ref}@{digest}")
+    return updated
+
+
+def update_dockerfile_pins(image_digests: Mapping[str, str]) -> None:
+    """Rewrite the production Dockerfile's pinned base images to the fresh
+    digests the weekly scan just built, so the next tag build includes the
+    same base as the scan."""
+    path = ROOT / "Dockerfile"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(render_dockerfile_pins(text, image_digests), encoding="utf-8")
+
+
+def write_dockerfile_fresh(
+    image_digests: Iterable[tuple[str, str]], destination: Path
+) -> None:
+    """Write a Dockerfile with fresh base digests for the workflow build."""
+    pairs = list(image_digests)
+    mapping = dict(pairs)
+    if len(mapping) != len(pairs):
+        raise ValueError("Duplicate image in fresh base digests")
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    destination.write_text(render_dockerfile_pins(text, mapping), encoding="utf-8")
+
+
 def replace_once(path: Path, pattern: str, replacement: str) -> None:
     text = path.read_text(encoding="utf-8")
     updated, count = re.subn(pattern, replacement, text, flags=re.M)
@@ -274,12 +352,99 @@ def changelog_entry(
     return "\n".join(lines)
 
 
+def _split_changelog_sections(
+    fragment: str,
+) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    preamble: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    current_title: str | None = None
+    current_lines: list[str] = []
+    for line in fragment.splitlines():
+        if line.startswith("### "):
+            if current_title is not None:
+                sections.append((current_title, current_lines))
+            current_title = line[4:].strip()
+            current_lines = []
+        elif current_title is None:
+            preamble.append(line)
+        else:
+            current_lines.append(line)
+    if current_title is not None:
+        sections.append((current_title, current_lines))
+    return preamble, sections
+
+
+def merge_changelog_notes(entry: str, notes: str) -> str:
+    """Fold Unreleased notes into a new release entry.
+
+    Sections with the same heading (for example Security) are merged so the
+    release does not end up with duplicate headings. The Unreleased body is
+    consumed, never left behind under the empty heading.
+    """
+    notes = notes.strip()
+    if not notes:
+        return entry
+    entry_preamble, entry_sections = _split_changelog_sections(entry)
+    notes_preamble, notes_sections = _split_changelog_sections(notes)
+    preamble = "\n".join(entry_preamble).strip("\n")
+    note_text = "\n".join(notes_preamble).strip()
+    if note_text:
+        preamble = f"{preamble}\n\n{note_text}" if preamble else note_text
+    sections: list[tuple[str, str]] = []
+    index: dict[str, int] = {}
+
+    def add_section(title: str, content: str, *, after: bool) -> None:
+        content = content.strip("\n")
+        if title in index:
+            i = index[title]
+            old_title, old_content = sections[i]
+            if not content:
+                return
+            if after:
+                combined = f"{old_content}\n\n{content}" if old_content else content
+            else:
+                combined = f"{content}\n\n{old_content}" if old_content else content
+            sections[i] = (old_title, combined)
+        else:
+            index[title] = len(sections)
+            sections.append((title, content))
+
+    for title, lines in notes_sections:
+        add_section(title, "\n".join(lines), after=False)
+    for title, lines in entry_sections:
+        add_section(title, "\n".join(lines), after=True)
+    parts = [preamble] if preamble else []
+    for title, content in sections:
+        parts.append(f"### {title}")
+        if content:
+            parts.append(content)
+    return "\n\n".join(parts) + "\n\n"
+
+
 def add_changelog_entry(entry: str) -> None:
     path = ROOT / "CHANGELOG.md"
     text = path.read_text(encoding="utf-8")
     position = text.find("\n## [")
     if position == -1:
         raise ValueError("CHANGELOG.md has no release heading")
+    heading_start = position + 1
+    line_end = text.find("\n", heading_start)
+    if line_end == -1:
+        line_end = len(text)
+    if text.startswith("## [Unreleased]", heading_start):
+        next_position = text.find("\n## [", line_end)
+        if next_position == -1:
+            notes = text[line_end + 1 :]
+            remaining = ""
+        else:
+            notes = text[line_end + 1 : next_position + 1]
+            remaining = text[next_position + 1 :]
+        merged = merge_changelog_notes(entry, notes)
+        path.write_text(
+            text[:heading_start] + "## [Unreleased]\n\n" + merged + remaining,
+            encoding="utf-8",
+        )
+        return
     path.write_text(
         text[: position + 1] + entry + text[position + 1 :], encoding="utf-8"
     )
@@ -391,7 +556,24 @@ def main() -> None:
     parser.add_argument(
         "--body", type=Path, required=True, help="where to write the PR body"
     )
+    parser.add_argument(
+        "--image-digest",
+        action="append",
+        default=[],
+        metavar="IMAGE=sha256:...",
+        help="fresh digest for a base image pinned in the Dockerfile (repeatable)",
+    )
     args = parser.parse_args()
+    image_digests: dict[str, str] = {}
+    for value in args.image_digest:
+        ref, separator, digest = value.partition("=")
+        if not separator or not ref or "@" in ref or not DIGEST.fullmatch(digest):
+            parser.error(
+                f"--image-digest expects IMAGE=sha256:<64 hex>, got {value!r}"
+            )
+        if ref in image_digests:
+            parser.error(f"Duplicate --image-digest for {ref}")
+        image_digests[ref] = digest
 
     released_scan, rebuilt_scan = (
         load_scan(args.released_scan),
@@ -434,6 +616,8 @@ def main() -> None:
     commits = (
         args.commits.read_text(encoding="utf-8").splitlines() if args.commits else []
     )
+    if image_digests:
+        update_dockerfile_pins(image_digests)
     bump_version(released, version)
     add_changelog_entry(
         changelog_entry(

@@ -39,8 +39,9 @@ class SettingsPanel {
             <div class="form">
               <div class="field">
                 <label class="label" for="set-api-base">API base URL</label>
-                <input id="set-api-base" class="input" type="text" value="${s.immich_api_base}" placeholder="https://photos.example.com/api" />
+                <input id="set-api-base" class="input" type="text" value="${escapeHtml(s.immich_api_base)}" placeholder="https://photos.example.com/api" />
                 ${fieldHint("immich_api_base")}
+                <p id="api-base-key-notice" class="field__hint" role="status" hidden>Saving a changed API base URL clears the stored API key. Enter the API key again for the new server.</p>
               </div>
               <div class="field">
                 <label class="label" for="set-api-key">API key</label>
@@ -233,7 +234,7 @@ class SettingsPanel {
               </div>
               <div class="field">
                 <label class="label" for="set-video-audio-bitrate">Audio bitrate</label>
-                <input id="set-video-audio-bitrate" class="input" type="text" placeholder="e.g. 64k" value="${s.video_audio_bitrate}" />
+                <input id="set-video-audio-bitrate" class="input" type="text" placeholder="e.g. 64k" value="${escapeHtml(s.video_audio_bitrate)}" />
                 ${fieldHint("video_audio_bitrate")}
               </div>
               <div class="field">
@@ -269,7 +270,7 @@ class SettingsPanel {
               <div class="output-local-fields form" style="${s.output_mode === "local" ? "" : "display:none"}">
                 <div class="field">
                   <label class="label" for="set-local-output-dir">Local output directory</label>
-                  <input id="set-local-output-dir" class="input" type="text" placeholder="/app/output" value="${s.local_output_dir}" />
+                  <input id="set-local-output-dir" class="input" type="text" placeholder="/app/output" value="${escapeHtml(s.local_output_dir)}" />
                   ${fieldHint("local_output_dir")}
                 </div>
                 <div class="field">
@@ -333,6 +334,10 @@ class SettingsPanel {
     this.root.querySelector("#btn-save-connection").addEventListener("click", () =>
       this.saveConnection()
     );
+    this.root.querySelector("#set-api-base").addEventListener("input", () =>
+      this.updateApiBaseNotice()
+    );
+    this.updateApiBaseNotice();
     this.root.querySelector("#btn-save-filters").addEventListener("click", () =>
       this.saveFilters()
     );
@@ -416,6 +421,13 @@ class SettingsPanel {
     }
   }
 
+  updateApiBaseNotice() {
+    const input = this.root.querySelector("#set-api-base");
+    const notice = this.root.querySelector("#api-base-key-notice");
+    if (!input || !notice || !this.settings) return;
+    notice.hidden = !apiBaseChanged(input.value, this.settings.immich_api_base);
+  }
+
   async _save(statusElId, body) {
     const statusEl = this.root.querySelector(`#${statusElId}`);
     try {
@@ -425,9 +437,11 @@ class SettingsPanel {
       el.textContent = "Saved";
       el.className = "status status--ok";
       if (window.refreshShell) window.refreshShell();
+      return true;
     } catch (err) {
       statusEl.textContent = err.message;
       statusEl.className = "status status--fail";
+      return false;
     }
   }
 
@@ -441,7 +455,13 @@ class SettingsPanel {
       ).checked,
     };
     if (apiKey) body.immich_api_key = apiKey;
-    await this._save("connection-status", body);
+    const saved = await this._save("connection-status", body);
+    if (saved && this.settings && this.settings.immich_api_key_cleared) {
+      const el = this.root.querySelector("#connection-status");
+      el.textContent =
+        "Saved. The API base URL changed and the stored API key was cleared; enter the key again.";
+      el.className = "status status--warn";
+    }
   }
 
   async saveFilters() {
