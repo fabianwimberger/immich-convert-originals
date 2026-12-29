@@ -37,6 +37,18 @@ test("apiBaseChanged ignores trailing slash and host case but catches host/schem
     apiBaseChanged("https://new.example.com/api", "https://old.example.com/api"),
     true
   );
+  assert.equal(
+    apiBaseChanged("http://evil\\@saved-host/api", "http://saved-host/api"),
+    true
+  );
+  assert.equal(
+    apiBaseChanged("http://user@saved-host/api", "http://saved-host/api"),
+    true
+  );
+  assert.equal(
+    normalizeApiBase("https://bücher.example/api"),
+    "https://xn--bcher-kva.example/api"
+  );
   assert.equal(normalizeApiBase(""), "");
 });
 
@@ -217,6 +229,7 @@ test("SettingsPanel shows the clear-key notice and reports a cleared key", async
         return {
           immich_api_base: "https://new.example.com/api",
           immich_api_key_set: false,
+          immich_api_key_cleared: true,
         };
       },
     },
@@ -253,4 +266,41 @@ test("SettingsPanel shows the clear-key notice and reports a cleared key", async
   assert.equal("immich_api_key" in calls[0].body, false);
   assert.match(statusEl.textContent, /cleared/);
   assert.equal(statusEl.className, "status status--warn");
+});
+
+
+test("SettingsPanel uses immich_api_key_cleared rather than inferring from the URL", async () => {
+  const statusEl = { textContent: "", className: "" };
+  const sandbox = vm.createContext({
+    URL,
+    window: {},
+    api: {
+      async put() {
+        return {
+          immich_api_base: "https://new.example.com/api",
+          immich_api_key_set: true,
+          immich_api_key_cleared: false,
+        };
+      },
+    },
+  });
+  const { SettingsPanel } = vm.runInContext(
+    `${settingsFields}\n${read("../js/settings-panel.js")}\n;({ SettingsPanel });`,
+    sandbox
+  );
+  const root = {
+    querySelector(selector) {
+      if (selector === "#set-api-base") return { value: "https://new.example.com/api" };
+      if (selector === "#set-api-key") return { value: "new-key" };
+      if (selector === "#set-allow-insecure-ssl") return { checked: false };
+      if (selector === "#connection-status") return statusEl;
+      return null;
+    },
+  };
+  const panel = new SettingsPanel(root);
+  panel.settings = { immich_api_base: "https://old.example.com/api/" };
+  panel.render = () => {};
+  await panel.saveConnection();
+  assert.equal(statusEl.textContent, "Saved");
+  assert.equal(statusEl.className, "status status--ok");
 });

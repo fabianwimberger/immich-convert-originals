@@ -446,10 +446,8 @@ class SettingsPanel {
   }
 
   async saveConnection() {
-    const savedBase = this.settings ? this.settings.immich_api_base : "";
     const apiBase = this.root.querySelector("#set-api-base").value.trim();
     const apiKey = this.root.querySelector("#set-api-key").value.trim();
-    const baseChanged = apiBaseChanged(apiBase, savedBase);
     const body = {
       immich_api_base: apiBase,
       immich_allow_insecure_ssl: this.root.querySelector(
@@ -458,7 +456,7 @@ class SettingsPanel {
     };
     if (apiKey) body.immich_api_key = apiKey;
     const saved = await this._save("connection-status", body);
-    if (saved && baseChanged && !apiKey && this.settings && !this.settings.immich_api_key_set) {
+    if (saved && this.settings && this.settings.immich_api_key_cleared) {
       const el = this.root.querySelector("#connection-status");
       el.textContent =
         "Saved. The API base URL changed and the stored API key was cleared; enter the key again.";
