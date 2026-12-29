@@ -2,6 +2,8 @@
 
 import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -196,6 +198,51 @@ class TestLocalOutputPaths:
         asset = _make_asset(file_name="photo.jpg", created_at="2024-03-09T12:00:00Z")
         path = run_service._local_original_path("/out", asset)
         assert path == "/out/2024/03/originals/photo.jpg"
+
+    def test_reserve_paths_disambiguates_existing_file(self, tmp_path):
+        local_dir = tmp_path / "output"
+        asset = _make_asset(file_name="photo.jpg", created_at="2024-03-09T12:00:00Z")
+        existing = local_dir / "2024" / "03" / "photo.jxl"
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b"keep")
+
+        dest, original, video = run_service._reserve_local_output_paths(
+            str(local_dir),
+            asset,
+            "jxl",
+            include_original=True,
+            video_extension=".mp4",
+        )
+
+        assert dest == str(local_dir / "2024" / "03" / "photo-2.jxl")
+        assert original == str(local_dir / "2024" / "03" / "originals" / "photo-2.jpg")
+        assert video == str(local_dir / "2024" / "03" / "photo-2.mp4")
+        assert existing.read_bytes() == b"keep"
+
+    def test_reserve_paths_is_race_safe_across_threads(self, tmp_path):
+        local_dir = tmp_path / "output"
+        asset = _make_asset(file_name="photo.jpg", created_at="2024-03-09T12:00:00Z")
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(
+                pool.map(
+                    lambda _: run_service._reserve_local_output_paths(
+                        str(local_dir),
+                        asset,
+                        "jxl",
+                        include_original=True,
+                        video_extension=".mp4",
+                    ),
+                    range(8),
+                )
+            )
+
+        dests = {dest for dest, _, _ in results}
+        originals = {original for _, original, _ in results}
+        videos = {video for _, _, video in results}
+        suffix_names = ("photo.jxl",) + tuple(f"photo-{n}.jxl" for n in range(2, 9))
+        assert dests == {str(local_dir / "2024" / "03" / name) for name in suffix_names}
+        assert len(originals) == 8
+        assert len(videos) == 8
 
 
 class TestPathSafety:
@@ -1100,6 +1147,171 @@ class TestProcessAssetSyncLocalMode:
         assert dest.exists()
         assert dest.read_bytes() == b"x" * 500
 
+    def _patch_unique_transcode(self, monkeypatch):
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(os.path.basename(inp).encode())
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+    def test_duplicate_names_get_suffix_and_both_outputs_are_kept(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+        self._patch_unique_transcode(monkeypatch)
+        first = _make_asset(
+            asset_id="a1",
+            file_name="IMG_0001.JPG",
+            created_at="2023-06-15T00:00:00Z",
+        )
+        second = _make_asset(
+            asset_id="a2",
+            file_name="IMG_0001.HEIC",
+            mime_type="image/heic",
+            created_at="2023-06-15T00:00:00Z",
+        )
+
+        first_result = run_service._process_asset_sync(
+            first, FakeClient(), cfg, str(work_dir)
+        )
+        second_result = run_service._process_asset_sync(
+            second, FakeClient(), cfg, str(work_dir)
+        )
+
+        assert first_result["status"] == "saved_local"
+        assert second_result["status"] == "saved_local"
+        month = local_dir / "2023" / "06"
+        assert (month / "IMG_0001.jxl").read_bytes() == b"a1.bin"
+        assert (month / "IMG_0001-2.jxl").read_bytes() == b"a2.bin"
+
+    def test_preexisting_output_is_not_overwritten(self, tmp_path, monkeypatch):
+        local_dir = tmp_path / "output"
+        existing = local_dir / "2023" / "06" / "photo.jxl"
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b"existing")
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        asset = _make_asset(file_name="photo.jpg", created_at="2023-06-15T00:00:00Z")
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+        self._patch_transcode(monkeypatch)
+
+        result = run_service._process_asset_sync(
+            asset, FakeClient(), cfg, str(work_dir)
+        )
+
+        assert result["status"] == "saved_local"
+        assert existing.read_bytes() == b"existing"
+        assert (local_dir / "2023" / "06" / "photo-2.jxl").read_bytes() == b"x" * 500
+
+    def test_concurrent_duplicate_names_do_not_overwrite(self, tmp_path, monkeypatch):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+        barrier = threading.Barrier(2)
+
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(os.path.basename(inp).encode())
+            barrier.wait(timeout=5)
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+        assets = [
+            _make_asset("a1", "IMG_0001.JPG", created_at="2023-06-15T00:00:00Z"),
+            _make_asset(
+                "a2",
+                "IMG_0001.HEIC",
+                mime_type="image/heic",
+                created_at="2023-06-15T00:00:00Z",
+            ),
+        ]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(
+                    lambda asset: run_service._process_asset_sync(
+                        asset, FakeClient(), cfg, str(work_dir)
+                    ),
+                    assets,
+                )
+            )
+
+        assert [result["status"] for result in results] == [
+            "saved_local",
+            "saved_local",
+        ]
+        month = local_dir / "2023" / "06"
+        outputs = [path for path in month.iterdir() if path.is_file()]
+        assert {path.name for path in outputs} == {
+            "IMG_0001.jxl",
+            "IMG_0001-2.jxl",
+        }
+        assert {path.read_bytes() for path in outputs} == {b"a1.bin", b"a2.bin"}
+
+    def test_keep_originals_duplicate_names_do_not_overwrite(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {
+            **BASE_CFG,
+            "output_mode": "local",
+            "local_output_dir": str(local_dir),
+            "local_keep_originals": True,
+        }
+        self._patch_unique_transcode(monkeypatch)
+        first = _make_asset(
+            asset_id="a1",
+            file_name="IMG_0001.JPG",
+            created_at="2023-06-15T00:00:00Z",
+        )
+        second = _make_asset(
+            asset_id="a2",
+            file_name="IMG_0001.JPG",
+            created_at="2023-06-15T00:00:00Z",
+        )
+
+        first_result = run_service._process_asset_sync(
+            first, FakeClient(download_result=(1000, None)), cfg, str(work_dir)
+        )
+        second_result = run_service._process_asset_sync(
+            second, FakeClient(download_result=(1100, None)), cfg, str(work_dir)
+        )
+
+        assert first_result["status"] == "saved_local"
+        assert second_result["status"] == "saved_local"
+        month = local_dir / "2023" / "06"
+        originals = month / "originals"
+        assert (month / "IMG_0001.jxl").read_bytes() == b"a1.bin"
+        assert (month / "IMG_0001-2.jxl").read_bytes() == b"a2.bin"
+        assert (originals / "IMG_0001.JPG").stat().st_size == 1000
+        assert (originals / "IMG_0001-2.JPG").stat().st_size == 1100
+
     def test_keep_originals_copies_source_alongside(self, tmp_path, monkeypatch):
         local_dir = tmp_path / "output"
         work_dir = tmp_path / "work"
@@ -1286,6 +1498,52 @@ class TestProcessAssetSyncLivePhotos:
         assert result["status"] == "failed_transcode"
         assert result["error"] == "exiftool not found"
         assert client.upload_calls == 0
+
+    def test_local_mode_duplicate_live_photo_names_do_not_overwrite(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+        self._patch_transcode(monkeypatch, {})
+        first = _make_asset(
+            "a1",
+            "IMG_1.HEIC",
+            mime_type="image/heic",
+            created_at="2023-06-15T00:00:00Z",
+            live_photo_video_id="video-1",
+        )
+        second = _make_asset(
+            "a2",
+            "IMG_1.HEIC",
+            mime_type="image/heic",
+            created_at="2023-06-15T00:00:00Z",
+            live_photo_video_id="video-2",
+        )
+        first_client = FakeClient(
+            by_id={"video-1": _make_asset("video-1", "IMG_1.mp4", asset_type="VIDEO")},
+            download_result=(1000, None),
+        )
+        second_client = FakeClient(
+            by_id={"video-2": _make_asset("video-2", "IMG_1.mp4", asset_type="VIDEO")},
+            download_result=(1100, None),
+        )
+
+        first_result = run_service._process_asset_sync(
+            first, first_client, cfg, str(work_dir)
+        )
+        second_result = run_service._process_asset_sync(
+            second, second_client, cfg, str(work_dir)
+        )
+
+        assert first_result["status"] == "saved_local"
+        assert second_result["status"] == "saved_local"
+        month = local_dir / "2023" / "06"
+        assert (month / "IMG_1.jxl").exists()
+        assert (month / "IMG_1-2.jxl").exists()
+        assert (month / "IMG_1.mp4").read_bytes() == b"x" * 1000
+        assert (month / "IMG_1-2.mp4").read_bytes() == b"x" * 1100
 
     def test_local_mode_saves_the_video_next_to_the_still(self, tmp_path, monkeypatch):
         local_dir = tmp_path / "output"

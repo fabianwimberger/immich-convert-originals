@@ -191,6 +191,90 @@ def _local_original_path(local_output_dir: str, asset: Asset) -> str:
     return _path_within(local_output_dir, year, month, "originals", filename)
 
 
+def _remove_local_paths(paths: list[str]) -> None:
+    """Best-effort cleanup for placeholder or partially written local files."""
+    for path in paths:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logger.warning("Failed to clean up %s: %s", path, e)
+
+
+def _reserve_local_output_paths(
+    local_output_dir: str,
+    asset: Asset,
+    target_format: str,
+    *,
+    include_original: bool,
+    video_extension: str | None,
+) -> tuple[str, str | None, str | None]:
+    """Reserve unique destination paths for one asset's local output.
+
+    Existing files must never be overwritten, so a taken name gets a
+    deterministic -2, -3, ... suffix shared by the converted file, its live
+    photo video sidecar and the optional original copy. Paths are claimed with
+    O_CREAT|O_EXCL, which also makes concurrent workers race-safe.
+    """
+    filename = _safe_original_file_name(asset.original_file_name)
+    base_name, original_extension = os.path.splitext(filename)
+    year, month = _asset_date_parts(asset)
+    suffix_number = 1
+    while True:
+        suffix = "" if suffix_number == 1 else f"-{suffix_number}"
+        dest_path = _path_within(
+            local_output_dir,
+            year,
+            month,
+            f"{base_name}{suffix}.{target_format}",
+        )
+        original_dest = (
+            _path_within(
+                local_output_dir,
+                year,
+                month,
+                "originals",
+                f"{base_name}{suffix}{original_extension}",
+            )
+            if include_original
+            else None
+        )
+        video_dest = (
+            _path_within(
+                local_output_dir,
+                year,
+                month,
+                f"{base_name}{suffix}{video_extension}",
+            )
+            if video_extension
+            else None
+        )
+        paths = list(
+            dict.fromkeys(
+                path
+                for path in (dest_path, original_dest, video_dest)
+                if path is not None
+            )
+        )
+        for path in paths:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        reserved: list[str] = []
+        try:
+            for path in paths:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+                os.close(fd)
+                reserved.append(path)
+        except FileExistsError:
+            _remove_local_paths(reserved)
+            suffix_number += 1
+            continue
+        except BaseException:
+            _remove_local_paths(reserved)
+            raise
+        return dest_path, original_dest, video_dest
+
+
 # Best-effort format guess from Immich metadata alone (mime type, then
 # filename extension), so an excluded format can be skipped before spending
 # any bandwidth downloading it. Mirrors transcode.detect_format()'s magic-byte
@@ -346,23 +430,11 @@ def _should_skip_external(asset: Asset, cfg: dict[str, Any]) -> str | None:
 
 
 def _save_live_photo_video(
-    client: ImmichClient, asset: Asset, still_path: str
+    client: ImmichClient, video_id: str, target_path: str
 ) -> str | None:
-    """Save a live photo's video next to the converted still, under the same
-    name. The still no longer embeds it, so local output would otherwise
-    lose it. Returns an error message, or None on success."""
-    video = client.get_asset_full(asset.live_photo_video_id or "")
-    if video is None:
-        return "Live photo video not found"
-    try:
-        video_id = validate_asset_id(video.id)
-        extension = _safe_extension(video.original_file_name, ".mp4")
-        target_path = _path_within(
-            os.path.dirname(still_path),
-            os.path.basename(os.path.splitext(still_path)[0] + extension),
-        )
-    except ValueError as e:
-        return str(e)
+    """Save a live photo's video next to the converted still. The still no
+    longer embeds it, so local output would otherwise lose it. Returns an
+    error message, or None on success."""
     _, error = client.download_original(video_id, target_path)
     return error
 
@@ -448,8 +520,6 @@ def _process_asset_sync(
     dry_run = cfg["dry_run"]
     output_mode = cfg.get("output_mode", "upload")
     local_output_dir = cfg.get("local_output_dir", "")
-    dest_path: str | None = None
-    original_dest: str | None = None
     if not is_video:
         skip_reason = _should_skip_by_mime_type(asset, cfg)
         if skip_reason:
@@ -469,9 +539,9 @@ def _process_asset_sync(
         # Validate local paths before downloading/transcoding: a bad filename
         # should fail immediately, not after an expensive conversion.
         try:
-            dest_path = _local_output_path(local_output_dir, asset, target_format)
+            _local_output_path(local_output_dir, asset, target_format)
             if cfg.get("local_keep_originals"):
-                original_dest = _local_original_path(local_output_dir, asset)
+                _local_original_path(local_output_dir, asset)
         except ValueError as e:
             result["status"] = "failed_error"
             result["error"] = str(e)
@@ -607,32 +677,62 @@ def _process_asset_sync(
         if output_mode == "local":
             # Convert-only: write to disk instead of touching Immich at all
             # -- no upload, no delete, original stays exactly as it was.
-            assert dest_path is not None
-            video_dest = (
-                _assert_within(
-                    local_output_dir, os.path.splitext(dest_path)[0] + ".mp4"
-                )
-                if converted_video
-                else None
-            )
-            os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-            shutil.move(output_path, dest_path)
-
-            if original_dest is not None:
-                os.makedirs(os.path.dirname(original_dest), exist_ok=True)
-                shutil.copy2(input_path, original_dest)
-
-            if video_dest is not None:
-                shutil.move(video_output_path, video_dest)
+            live_video_id: str | None = None
+            live_video_error: str | None = None
+            video_extension: str | None = None
+            if converted_video:
+                video_extension = ".mp4"
             elif asset.live_photo_video_id:
-                error = _save_live_photo_video(client, asset, dest_path)
-                if error:
-                    result["status"] = "failed_download"
-                    result["error"] = error
-                    return result
+                live_video = client.get_asset_full(asset.live_photo_video_id or "")
+                if live_video is None:
+                    live_video_error = "Live photo video not found"
+                else:
+                    try:
+                        live_video_id = validate_asset_id(live_video.id)
+                    except ValueError as e:
+                        live_video_error = str(e)
+                    else:
+                        video_extension = _safe_extension(
+                            live_video.original_file_name, ".mp4"
+                        )
 
-            result["status"] = "saved_local"
-            return result
+            dest_path, original_dest, video_dest = _reserve_local_output_paths(
+                local_output_dir,
+                asset,
+                target_format,
+                include_original=bool(cfg.get("local_keep_originals")),
+                video_extension=video_extension,
+            )
+            reserved_paths = [
+                path
+                for path in (dest_path, original_dest, video_dest)
+                if path is not None
+            ]
+            try:
+                shutil.move(output_path, dest_path)
+                if original_dest is not None:
+                    shutil.copy2(input_path, original_dest)
+                if converted_video:
+                    assert video_dest is not None
+                    shutil.move(video_output_path, video_dest)
+                elif live_video_error is not None:
+                    _remove_local_paths(reserved_paths)
+                    result["status"] = "failed_download"
+                    result["error"] = live_video_error
+                    return result
+                elif live_video_id is not None:
+                    assert video_dest is not None
+                    error = _save_live_photo_video(client, live_video_id, video_dest)
+                    if error:
+                        _remove_local_paths(reserved_paths)
+                        result["status"] = "failed_download"
+                        result["error"] = error
+                        return result
+                result["status"] = "saved_local"
+                return result
+            except Exception:
+                _remove_local_paths(reserved_paths)
+                raise
 
         base_name = os.path.splitext(asset.original_file_name)[0]
         new_filename = f"{base_name}.{target_format}"
