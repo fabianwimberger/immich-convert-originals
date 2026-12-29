@@ -143,7 +143,7 @@ They apply to both the first pass and the retry pass, and to live photo videos w
 
 ## Security & Safety
 
-**USE AT YOUR OWN RISK.** In upload mode this tool deletes originals after conversion (recoverable via Immich trash for 30 days) — always back up first and test on a small selection before converting a whole library. The web UI has no built-in authentication — it's intended for a trusted home network or behind your own reverse-proxy auth; don't expose it directly to the internet.
+**USE AT YOUR OWN RISK.** In upload mode this tool deletes originals after conversion (recoverable via Immich trash for 30 days) — always back up first and test on a small selection before converting a whole library. The web UI has no built-in authentication: any device or web page that can reach the service can change settings or start runs. Keep it on a trusted network or behind an authenticating reverse proxy, and don't expose it directly to the internet.
 
 The web UI sends a Content-Security-Policy that limits scripts to same-origin files (inline styles and `ws:`/`wss:` connections stay allowed, and `/docs` and `/redoc` are exempt) and `X-Frame-Options: DENY` so it cannot be embedded in a frame.
 
