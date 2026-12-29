@@ -163,6 +163,7 @@ class TestUpdateSettings:
             {"convert_image_formats": "jpg,png"},
             {"convert_image_formats": "heic,jpg"},
             {"video_audio_bitrate": "128k"},
+            {"video_audio_bitrate": " 128k "},
             {"video_audio_bitrate": "1.5M"},
             {"video_audio_bitrate": "64000"},
         ],
@@ -197,6 +198,12 @@ class TestUpdateSettings:
     async def test_invalid_format_and_bitrate_settings_rejected(self, client, payload):
         resp = await client.put("/api/settings", json=payload)
         assert resp.status_code == 422
+
+    async def test_video_audio_bitrate_is_trimmed(self, client):
+        resp = await client.put("/api/settings", json={"video_audio_bitrate": " 128k "})
+        assert resp.status_code == 200
+        data = (await client.get("/api/settings")).json()
+        assert data["video_audio_bitrate"] == "128k"
 
     async def test_explicit_null_leaves_validated_settings_unchanged(self, client):
         updated = await client.put(
@@ -702,6 +709,9 @@ class TestVideoCodecSettings:
             {"video_crf_hevc": 52},
             {"video_crf_hevc_retry": -1},
             {"convert_video_codecs": "h264,divx"},
+            {"convert_video_codecs": "h264,"},
+            {"convert_video_codecs": ",,"},
+            {"convert_video_codecs": ""},
         ],
     )
     async def test_invalid_values_rejected(self, client, payload):

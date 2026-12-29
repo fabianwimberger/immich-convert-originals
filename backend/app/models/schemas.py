@@ -64,6 +64,7 @@ def _check_image_formats(value: str) -> str:
 
 
 def _check_video_audio_bitrate(value: str) -> str:
+    value = value.strip()
     match = _VIDEO_AUDIO_BITRATE_RE.fullmatch(value)
     if match is None or not any(ch in "123456789" for ch in match.group(1)):
         raise ValueError("must be a positive bitrate such as 64k or 128k")
@@ -104,7 +105,12 @@ X265Preset = Annotated[str, AfterValidator(_check_x265_preset)]
 
 
 def _check_video_codec_list(value: str) -> str:
-    unknown = {c for c in value.split(",") if c} - set(SOURCE_VIDEO_CODECS)
+    tokens = value.split(",")
+    if any(not token for token in tokens):
+        raise ValueError(
+            f"must be a comma-separated list of: {', '.join(SOURCE_VIDEO_CODECS)}"
+        )
+    unknown = set(tokens) - set(SOURCE_VIDEO_CODECS)
     if unknown:
         raise ValueError(f"unknown video codec(s): {', '.join(sorted(unknown))}")
     return value

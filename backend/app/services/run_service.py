@@ -446,12 +446,34 @@ class _ConvertedVideo:
     output_bytes: int
 
 
+class _UnsetVideo:
+    """Sentinel for a live photo video lookup that has not happened yet."""
+
+
+_UNSET_VIDEO = _UnsetVideo()
+
+# Only outcomes backed by a converted result (or a local save/preview of one)
+# contribute a before/after byte pair. Failed, skipped and impossible outcomes
+# never replaced the asset and must not skew Run totals or the Saved column.
+_BYTE_TOTAL_STATUSES = frozenset(
+    {"success", "partial_success", "dry_run_preview", "saved_local"}
+)
+
+
+def _normalize_byte_totals(result: dict[str, Any]) -> dict[str, Any]:
+    if result.get("status") not in _BYTE_TOTAL_STATUSES:
+        result["input_bytes"] = 0
+        result["output_bytes"] = 0
+    return result
+
+
 def _convert_live_photo_video(
     asset: Asset,
     client: ImmichClient,
     cfg: dict[str, Any],
     input_path: str,
     output_path: str,
+    video: Asset | None | _UnsetVideo = _UNSET_VIDEO,
 ) -> _ConvertedVideo | None:
     """Re-encode a live photo's video to output_path.
 
@@ -460,7 +482,8 @@ def _convert_live_photo_video(
     smaller, or it couldn't be fetched or converted. None of these is a
     reason to fail the still, which then keeps the existing video.
     """
-    video = client.get_asset_full(asset.live_photo_video_id or "")
+    if isinstance(video, _UnsetVideo):
+        video = client.get_asset_full(asset.live_photo_video_id or "")
     if video is None:
         return None
     try:
@@ -495,6 +518,14 @@ def _process_asset_sync(
     asset: Asset, client: ImmichClient, cfg: dict[str, Any], work_dir: str
 ) -> dict[str, Any]:
     """Blocking pipeline for a single asset. Runs on a worker thread."""
+    return _normalize_byte_totals(
+        _process_asset_sync_pipeline(asset, client, cfg, work_dir)
+    )
+
+
+def _process_asset_sync_pipeline(
+    asset: Asset, client: ImmichClient, cfg: dict[str, Any], work_dir: str
+) -> dict[str, Any]:
     input_path = ""
     output_path = ""
     video_input_path = ""
@@ -654,6 +685,13 @@ def _process_asset_sync(
             else:
                 return _skip_larger_output(result)
 
+        # Local output saves the live photo's video next to the still, and
+        # conversion needs the same metadata. Fetch it once up front instead
+        # of looking it up again after conversion declines to re-encode it.
+        live_photo_video: Asset | None | _UnsetVideo = _UNSET_VIDEO
+        if asset.live_photo_video_id and output_mode == "local" and not dry_run:
+            live_photo_video = client.get_asset_full(asset.live_photo_video_id or "")
+
         converted_video = None
         if (
             not is_video
@@ -661,7 +699,12 @@ def _process_asset_sync(
             and cfg.get("convert_live_photo_videos")
         ):
             converted_video = _convert_live_photo_video(
-                asset, client, cfg, video_input_path, video_output_path
+                asset,
+                client,
+                cfg,
+                video_input_path,
+                video_output_path,
+                video=live_photo_video,
             )
             if converted_video:
                 result["input_bytes"] += converted_video.input_bytes
@@ -683,7 +726,8 @@ def _process_asset_sync(
             if converted_video:
                 video_extension = ".mp4"
             elif asset.live_photo_video_id:
-                live_video = client.get_asset_full(asset.live_photo_video_id or "")
+                assert not isinstance(live_photo_video, _UnsetVideo)
+                live_video = live_photo_video
                 if live_video is None:
                     live_video_error = "Live photo video not found"
                 else:
@@ -695,6 +739,11 @@ def _process_asset_sync(
                         video_extension = _safe_extension(
                             live_video.original_file_name, ".mp4"
                         )
+
+            if live_video_error is not None:
+                result["status"] = "failed_download"
+                result["error"] = live_video_error
+                return result
 
             dest_path, original_dest, video_dest = _reserve_local_output_paths(
                 local_output_dir,
@@ -715,11 +764,6 @@ def _process_asset_sync(
                 if converted_video:
                     assert video_dest is not None
                     shutil.move(video_output_path, video_dest)
-                elif live_video_error is not None:
-                    _remove_local_paths(reserved_paths)
-                    result["status"] = "failed_download"
-                    result["error"] = live_video_error
-                    return result
                 elif live_video_id is not None:
                     assert video_dest is not None
                     error = _save_live_photo_video(client, live_video_id, video_dest)
@@ -855,10 +899,6 @@ async def _resolve_assets(client: ImmichClient, cfg: dict[str, Any]) -> list[Ass
                 taken_before=cfg.get("taken_before"),
             )
             assets.extend(a for a in album_assets if a.type == atype)
-        if cfg.get("taken_after"):
-            assets = [a for a in assets if a.file_created_at >= cfg["taken_after"]]
-        if cfg.get("taken_before"):
-            assets = [a for a in assets if a.file_created_at <= cfg["taken_before"]]
     else:
         for atype in cfg["asset_types"].split(","):
             assets.extend(
@@ -873,7 +913,9 @@ async def _resolve_assets(client: ImmichClient, cfg: dict[str, Any]) -> list[Ass
                 )
             )
 
-    assets = [a for a in assets if not _is_live_photo_video(a)]
+    assets = [
+        a for a in assets if not _is_live_photo_video(a) and a.visibility != "locked"
+    ]
 
     if not cfg.get("skip_done_filter"):
         async with AsyncSessionLocal() as db:
@@ -905,9 +947,9 @@ async def _persist_asset_result(
     status = result["status"]
     input_bytes = result.get("input_bytes", 0)
     output_bytes = result.get("output_bytes", 0)
-    if status == "skipped":
-        # Skipped assets never replace anything, so they contribute no
-        # before/after bytes to outcomes or run totals.
+    if status not in _BYTE_TOTAL_STATUSES:
+        # Outcomes that never replaced the asset contribute no before/after
+        # bytes to outcomes or run totals.
         input_bytes = 0
         output_bytes = 0
 
