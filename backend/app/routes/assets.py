@@ -277,9 +277,9 @@ async def get_thumbnail(
         content, safe_content_type = cached
     return Response(
         content=content,
-        media_type=_safe_image_content_type(safe_content_type),
-        headers={
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
+        media_type=safe_content_type,
+        # Private because the proxy serves the configured user's library, but
+        # cacheable for a day so the browser prefetcher actually warms it.
+        # Cache keys include server origin, TLS mode and asset UUID.
+        headers={"Cache-Control": "private, max-age=86400"},
     )

@@ -378,7 +378,7 @@ class TestThumbnail:
         assert resp.status_code == 200
         assert resp.content == b"fake-image-bytes"
         assert resp.headers["content-type"] == "image/jpeg"
-        assert resp.headers["cache-control"] == "private, no-store"
+        assert resp.headers["cache-control"] == "private, max-age=86400"
         assert resp.headers["x-content-type-options"] == "nosniff"
 
     @responses.activate
