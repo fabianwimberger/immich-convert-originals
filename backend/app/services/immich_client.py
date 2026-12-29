@@ -9,9 +9,11 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import requests
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 logger = logging.getLogger(__name__)
 
@@ -22,9 +24,10 @@ _MAX_REDIRECTS = 10
 def _effective_port(parts) -> int | None:
     if parts.port is not None:
         return parts.port
-    if parts.scheme.lower() == "http":
+    scheme = (parts.scheme or "").lower()
+    if scheme == "http":
         return 80
-    if parts.scheme.lower() == "https":
+    if scheme == "https":
         return 443
     return None
 
@@ -32,18 +35,26 @@ def _effective_port(parts) -> int | None:
 def _is_same_host_redirect(source_url: str, target_url: str) -> bool:
     """Redirects may stay on the same scheme/host/port, or upgrade the same
     host from http to https. Anything else would hand x-api-key to another
-    origin."""
+    origin.
+
+    Parse with urllib3 (what requests actually sends with) and reject
+    backslashes/userinfo, so the checked host is the host that gets the key.
+    """
+    if "\\" in source_url or "\\" in target_url:
+        return False
     try:
-        source = urlsplit(source_url)
-        target = urlsplit(target_url)
-    except ValueError:
+        source = parse_url(source_url)
+        target = parse_url(target_url)
+    except LocationParseError:
         return False
-    if not target.hostname or target.scheme.lower() not in ("http", "https"):
+    if source.auth is not None or target.auth is not None:
         return False
-    if not source.hostname or source.hostname.lower() != target.hostname.lower():
+    if not target.host or (target.scheme or "").lower() not in ("http", "https"):
         return False
-    source_scheme = source.scheme.lower()
-    target_scheme = target.scheme.lower()
+    if not source.host or source.host.lower() != target.host.lower():
+        return False
+    source_scheme = (source.scheme or "").lower()
+    target_scheme = (target.scheme or "").lower()
     if source_scheme == target_scheme:
         return _effective_port(source) == _effective_port(target)
     if source_scheme == "http" and target_scheme == "https":
@@ -236,7 +247,8 @@ class ImmichClient:
             if not _is_same_host_redirect(current_url, target_url):
                 response.close()
                 raise RuntimeError(
-                    f"Refusing to follow redirect to a different host: {target_url}"
+                    "Refusing to follow redirect to a different origin "
+                    f"(scheme, host or port): {target_url}"
                 )
             if response.status_code == 303 or (
                 response.status_code in (301, 302)
@@ -247,6 +259,10 @@ class ImmichClient:
                     current_body.pop(key, None)
             response.close()
             current_url = target_url
+            # requests only applies params to the original URL; keeping them
+            # on later hops duplicates query parameters (for example
+            # ?size=thumbnail&size=thumbnail) and can change the redirect target.
+            current_body.pop("params", None)
         raise RuntimeError("Too many redirects")
 
     def _request_with_retry(self, method: str, url: str, **kwargs) -> requests.Response:

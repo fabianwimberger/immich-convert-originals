@@ -257,6 +257,23 @@ class TestUpdateSettings:
         assert resp.status_code == 200
         assert resp.json()["immich_api_key_set"] is False
 
+    async def test_scheme_change_clears_stored_key(self, client):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "http://photos.example.com/api/",
+                "immich_api_key": "secret-key",
+            },
+        )
+        resp = await client.put(
+            "/api/settings",
+            json={"immich_api_base": "https://photos.example.com/api/"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["immich_api_key_set"] is False
+        assert data["immich_api_key_cleared"] is True
+
     @pytest.mark.parametrize(
         "api_base",
         [
@@ -266,11 +283,33 @@ class TestUpdateSettings:
             "https://",
             "not a url",
             "http://photos.example.com/api/\nInjected: header",
+            "http://evil\\@saved-host/api",
+            "http://evil\\@saved-host/api/",
+            "https://user:pass@saved-host/api",
+            "http://saved-host%40evil.com/api",
+            "http://photos.example.com:99999/api",
         ],
     )
     async def test_invalid_api_base_scheme_rejected(self, client, api_base):
         resp = await client.put("/api/settings", json={"immich_api_base": api_base})
         assert resp.status_code == 422
+
+    async def test_rejected_bypass_url_keeps_saved_key(self, client):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://saved-host/api/",
+                "immich_api_key": "secret-key",
+            },
+        )
+        resp = await client.put(
+            "/api/settings",
+            json={"immich_api_base": "http://evil\\@saved-host/api"},
+        )
+        assert resp.status_code == 422
+        data = (await client.get("/api/settings")).json()
+        assert data["immich_api_base"] == "https://saved-host/api/"
+        assert data["immich_api_key_set"] is True
 
 
 class TestConnectionCheck:
@@ -480,8 +519,32 @@ class TestConnectionCheck:
         assert resp.json()["ok"] is True
         assert responses.calls[0].request.headers["x-api-key"] == "saved-key"
 
+    async def test_http_to_https_change_requires_key(self, client):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "http://saved-host/api/",
+                "immich_api_key": "saved-key",
+            },
+        )
+        resp = await client.post(
+            "/api/settings/test-connection",
+            json={"immich_api_base": "https://saved-host/api/"},
+        )
+        data = resp.json()
+        assert data["ok"] is False
+        assert "API key is required" in data["error"]
+
     @pytest.mark.parametrize(
-        "api_base", ["ftp://host/api", "file:///etc/passwd", "https://"]
+        "api_base",
+        [
+            "ftp://host/api",
+            "file:///etc/passwd",
+            "https://",
+            "http://evil\\@saved-host/api",
+            "http://user@saved-host/api",
+            "http://saved-host%40evil.com/api",
+        ],
     )
     async def test_invalid_api_base_rejected(self, client, api_base):
         resp = await client.post(

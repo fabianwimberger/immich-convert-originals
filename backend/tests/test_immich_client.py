@@ -302,7 +302,7 @@ class TestRedirects:
             "https://evil.example/api/new",
             json={"stolen": True},
         )
-        with pytest.raises(RuntimeError, match="different host"):
+        with pytest.raises(RuntimeError, match="different origin"):
             client._request_with_retry("GET", "https://example.com/api/old")
         assert len(responses.calls) == 1
         assert "evil.example" not in responses.calls[0].request.url
@@ -315,7 +315,7 @@ class TestRedirects:
             status=302,
             headers={"Location": "https://example.com:8443/api/new"},
         )
-        with pytest.raises(RuntimeError, match="different host"):
+        with pytest.raises(RuntimeError, match="different origin"):
             client._request_with_retry("GET", "https://example.com/api/old")
         assert len(responses.calls) == 1
 
@@ -327,7 +327,63 @@ class TestRedirects:
             status=302,
             headers={"Location": "http://example.com/api/new"},
         )
-        with pytest.raises(RuntimeError, match="different host"):
+        with pytest.raises(RuntimeError, match="different origin"):
+            client._request_with_retry("GET", "https://example.com/api/old")
+        assert len(responses.calls) == 1
+
+    @pytest.mark.parametrize(
+        "location,expected",
+        [
+            ("/api/new", "https://example.com/api/new"),
+            ("/api/new?existing=1", "https://example.com/api/new?existing=1"),
+        ],
+    )
+    def test_redirect_drops_query_params_after_first_hop(self, location, expected):
+        calls = []
+
+        def send(method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            response = requests.Response()
+            response.url = url
+            if len(calls) == 1:
+                response.status_code = 302
+                response.headers["Location"] = location
+            else:
+                response.status_code = 200
+            response._content = b"{}"
+            response._content_consumed = True
+            return response
+
+        response = ImmichClient._send_with_redirects(
+            send,
+            "GET",
+            "https://example.com/api/old",
+            headers={"x-api-key": "test_key"},
+            timeout=(1, 1),
+            verify=True,
+            body={"params": {"size": "thumbnail"}},
+        )
+        assert response.status_code == 200
+        assert calls[0][2]["params"] == {"size": "thumbnail"}
+        assert "params" not in calls[1][2]
+        assert calls[1][1] == expected
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "https://evil\\@example.com/api/new",
+            "https://user@example.com/api/new",
+        ],
+    )
+    @responses.activate
+    def test_redirect_with_backslash_or_userinfo_is_refused(self, client, location):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": location},
+        )
+        with pytest.raises(RuntimeError, match="different origin"):
             client._request_with_retry("GET", "https://example.com/api/old")
         assert len(responses.calls) == 1
 
@@ -353,7 +409,7 @@ class TestRedirects:
             file_modified_at="2023-01-01T00:00:00Z",
         )
         assert asset_id is None
-        assert "different host" in error
+        assert "different origin" in error
         assert len(responses.calls) == 1
 
     @responses.activate
