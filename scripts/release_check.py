@@ -21,6 +21,10 @@ SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1}
 PACKAGE_KINDS = {"os-pkgs": "Alpine packages", "lang-pkgs": "Python packages"}
 PROJECT = "immich-convert-originals"
 VENV = "opt/venv/"
+DOCKERFILES = (
+    Path("Dockerfile"),
+    Path("backend/tests/integration/Dockerfile.runner"),
+)
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 IMAGE_REF = re.compile(
     r"(?P<ref>(?:[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?/)?"
@@ -202,13 +206,22 @@ def dockerfile_pins(text: str) -> dict[str, str]:
     return pins
 
 
+def dockerfile_paths() -> list[Path]:
+    """Every Dockerfile whose base images the release check keeps in sync."""
+    return [ROOT / path for path in DOCKERFILES]
+
+
 def dockerfile_image_refs() -> list[str]:
-    """Unique pinned base image refs (repository:tag) in the production Dockerfile."""
-    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    pins = dockerfile_pins(text)
-    if not pins:
-        raise ValueError("Dockerfile has no pinned base images")
-    return list(pins)
+    """Unique pinned base image refs (repository:tag) across all Dockerfiles."""
+    refs: list[str] = []
+    for path in dockerfile_paths():
+        pins = dockerfile_pins(path.read_text(encoding="utf-8"))
+        if not pins:
+            raise ValueError(f"{path.relative_to(ROOT)} has no pinned base images")
+        for ref in pins:
+            if ref not in refs:
+                refs.append(ref)
+    return refs
 
 
 def render_dockerfile_pins(text: str, image_digests: Mapping[str, str]) -> str:
@@ -237,18 +250,22 @@ def render_dockerfile_pins(text: str, image_digests: Mapping[str, str]) -> str:
 
 
 def update_dockerfile_pins(image_digests: Mapping[str, str]) -> None:
-    """Rewrite the production Dockerfile's pinned base images to the fresh
-    digests the weekly scan just built, so the next tag build includes the
+    """Rewrite every pinned Dockerfile's base images to the fresh digests the
+    weekly scan just built, so the next tag build and test runner include the
     same base as the scan."""
-    path = ROOT / "Dockerfile"
-    text = path.read_text(encoding="utf-8")
-    path.write_text(render_dockerfile_pins(text, image_digests), encoding="utf-8")
+    rendered = []
+    for path in dockerfile_paths():
+        text = path.read_text(encoding="utf-8")
+        rendered.append((path, render_dockerfile_pins(text, image_digests)))
+    for path, updated in rendered:
+        path.write_text(updated, encoding="utf-8")
 
 
 def write_dockerfile_fresh(
     image_digests: Iterable[tuple[str, str]], destination: Path
 ) -> None:
-    """Write a Dockerfile with fresh base digests for the workflow build."""
+    """Write the production Dockerfile with fresh base digests for the
+    workflow build."""
     pairs = list(image_digests)
     mapping = dict(pairs)
     if len(mapping) != len(pairs):
@@ -561,7 +578,7 @@ def main() -> None:
         action="append",
         default=[],
         metavar="IMAGE=sha256:...",
-        help="fresh digest for a base image pinned in the Dockerfile (repeatable)",
+        help="fresh digest for a base image pinned in a Dockerfile (repeatable)",
     )
     args = parser.parse_args()
     image_digests: dict[str, str] = {}
