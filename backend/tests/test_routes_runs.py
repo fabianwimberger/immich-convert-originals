@@ -446,6 +446,92 @@ class TestRetryFailed:
         resp = await client.post("/api/runs/999999/retry-failed")
         assert resp.status_code == 404
 
+    async def test_missing_key_returns_424_without_creating_run(self, client):
+        await _configure_connection(client)
+        created = await client.post("/api/runs", json={"asset_types": "IMAGE"})
+        run_id = created.json()["id"]
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="a1",
+                    filename="a.jpg",
+                    status="failed_upload",
+                    error="boom",
+                )
+            )
+            await db.commit()
+
+        cleared = await client.put("/api/settings", json={"immich_api_key": ""})
+        assert cleared.status_code == 200
+
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import func, select
+
+            before = (
+                await db.execute(select(func.count()).select_from(Run))
+            ).scalar_one()
+
+        resp = await client.post(f"/api/runs/{run_id}/retry-failed")
+        assert resp.status_code == 424
+        assert "API key" in resp.json()["detail"]
+
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import func, select
+
+            after = (
+                await db.execute(select(func.count()).select_from(Run))
+            ).scalar_one()
+            source = await db.get(Run, run_id)
+        assert after == before
+        assert source.status == "queued"
+        assert source.error_message is None
+
+    async def test_changed_server_requires_reentered_key(self, client):
+        await _configure_connection(client)
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "http://old.example.com/api/",
+                "immich_api_key": "old-key",
+            },
+        )
+        created = await client.post("/api/runs", json={"asset_types": "IMAGE"})
+        run_id = created.json()["id"]
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="a1",
+                    filename="a.jpg",
+                    status="failed_upload",
+                )
+            )
+            await db.commit()
+
+        changed = await client.put(
+            "/api/settings",
+            json={"immich_api_base": "https://old.example.com/api/"},
+        )
+        assert changed.status_code == 200
+        assert changed.json()["immich_api_key_cleared"] is True
+
+        resp = await client.post(f"/api/runs/{run_id}/retry-failed")
+        assert resp.status_code == 424
+        assert "API key" in resp.json()["detail"]
+
+        # Matching base with a new key makes the same retry possible.
+        restored = await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "http://old.example.com/api/",
+                "immich_api_key": "new-key",
+            },
+        )
+        assert restored.status_code == 200
+        retry = await client.post(f"/api/runs/{run_id}/retry-failed")
+        assert retry.status_code == 200
+
 
 class TestApplyPreview:
     async def _completed_dry_run(self, client, base: str, key: str) -> int:

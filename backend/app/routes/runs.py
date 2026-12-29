@@ -249,6 +249,19 @@ async def retry_failed(run_id: int, db: AsyncSession = Depends(get_db)):
         )
 
     cfg = json.loads(source_run.config_snapshot)
+    settings_row = await get_settings_row(db)
+    if not run_service.resolve_api_key(cfg, settings_row):
+        # Check before creating the new run: a missing key (for example after
+        # changing the server URL) would only fail when the worker picks it up.
+        raise HTTPException(
+            status_code=424,
+            detail=(
+                "Immich API key is not configured for this run's server; "
+                "set that API base URL and enter its API key on the Settings "
+                "page, or start a new run"
+            ),
+        )
+
     cfg["asset_ids"] = failed_ids
     cfg["immich_api_key"] = REDACTED_API_KEY
 
