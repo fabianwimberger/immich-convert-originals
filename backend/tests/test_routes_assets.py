@@ -147,6 +147,49 @@ class TestListAssets:
         data = resp.json()
         assert len(data["items"]) == 2
         assert data["has_more"] is True
+        body = json.loads(responses.calls[0].request.body)
+        assert body["filter"] == {
+            "type": {"eq": "IMAGE"},
+            "albumIds": {"any": ["album-1"]},
+            "visibility": {"eq": "timeline"},
+            "trashedAt": {"eq": None},
+        }
+
+    @responses.activate
+    async def test_album_path_applies_archived_deleted_and_filename_filters(
+        self, client
+    ):
+        await _configure_connection(client)
+        responses.add(
+            responses.POST,
+            SEARCH_URL,
+            json=_page(["a1"], None),
+        )
+        resp = await client.get(
+            "/api/assets",
+            params={
+                "asset_type": "IMAGE",
+                "album_id": "album-1",
+                "include_archived": "true",
+                "include_deleted": "true",
+                "original_filename": "holiday",
+                "taken_after": "2023-01-01T00:00:00Z",
+                "taken_before": "2023-12-31T23:59:59Z",
+            },
+        )
+        assert resp.status_code == 200
+        assert [i["id"] for i in resp.json()["items"]] == ["a1"]
+        body = json.loads(responses.calls[0].request.body)
+        assert body["filter"] == {
+            "type": {"eq": "IMAGE"},
+            "albumIds": {"any": ["album-1"]},
+            "visibility": {"ne": "locked"},
+            "originalFileName": {"like": "holiday"},
+            "takenAt": {
+                "gte": "2023-01-01T00:00:00Z",
+                "lte": "2023-12-31T23:59:59Z",
+            },
+        }
 
     @responses.activate
     async def test_has_more_follows_next_cursor(self, client):
