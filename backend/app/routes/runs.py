@@ -28,6 +28,22 @@ from app.services.run_queue import run_queue
 
 router = APIRouter()
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe_cell(value: Any) -> str:
+    """Prefix spreadsheet formula triggers with an apostrophe so exported
+    failures cannot execute as formulas when opened in Excel/LibreOffice."""
+    if value is None:
+        return ""
+    text = str(value)
+    stripped = text.lstrip()
+    if text[:1] in _CSV_FORMULA_PREFIXES or (
+        stripped and stripped[0] in ("=", "+", "-", "@")
+    ):
+        return "'" + text
+    return text
+
 
 def _pick(override: Any, default: Any) -> Any:
     return override if override is not None else default
@@ -322,7 +338,13 @@ async def export_failures(run_id: int, db: AsyncSession = Depends(get_db)):
     writer.writerow(["asset_id", "filename", "status", "error", "updated_at"])
     for o in outcomes:
         writer.writerow(
-            [o.asset_id, o.filename, o.status, o.error, o.updated_at.isoformat()]
+            [
+                _csv_safe_cell(o.asset_id),
+                _csv_safe_cell(o.filename),
+                _csv_safe_cell(o.status),
+                _csv_safe_cell(o.error),
+                _csv_safe_cell(o.updated_at.isoformat()),
+            ]
         )
     buffer.seek(0)
 

@@ -627,6 +627,49 @@ class TestExportFailures:
         assert "T" in updated_at_field, updated_at_field
         assert updated_at_field.endswith("+00:00"), updated_at_field
 
+    async def test_formula_cells_are_escaped(self, client):
+        await _configure_connection(client)
+        created = await client.post("/api/runs", json={"asset_types": "IMAGE"})
+        run_id = created.json()["id"]
+
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="=cmd|'/C calc'!A0",
+                    filename="+evil.jpg",
+                    status="failed_upload",
+                    error="@SUM(1,2)",
+                )
+            )
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="-2+3",
+                    filename="normal - name.jpg",
+                    status="failed_upload",
+                    error="  =HYPERLINK(1)",
+                )
+            )
+            await db.commit()
+
+        resp = await client.get(f"/api/runs/{run_id}/export-failures")
+        assert resp.status_code == 200
+        import csv
+        import io
+
+        rows = list(csv.reader(io.StringIO(resp.text)))
+        by_file = {row[1]: row for row in rows[1:]}
+        escaped = by_file["'+evil.jpg"]
+        assert escaped[0] == "'=cmd|'/C calc'!A0"
+        assert escaped[3] == "'@SUM(1,2)"
+        assert escaped[4].startswith("20")  # timestamp untouched
+
+        second = by_file["normal - name.jpg"]
+        assert second[0] == "'-2+3"
+        assert second[1] == "normal - name.jpg"
+        assert second[3] == "'  =HYPERLINK(1)"
+
     async def test_missing_run_404(self, client):
         resp = await client.get("/api/runs/999999/export-failures")
         assert resp.status_code == 404
