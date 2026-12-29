@@ -33,7 +33,7 @@ JPEG XL shrinks photos by 20-40% and AV1 shrinks videos by 30-50% with no visibl
 - **Video conversion** — MP4, MOV, MKV → AV1 or HEVC (MP4); videos already in the target codec are skipped, and you can pick which source codecs to convert (e.g. leave AV1 sources alone when targeting HEVC)
 - **Local-only mode** — writes to `<year>/<month>` folders on disk instead of uploading, optionally keeping the original alongside; Immich is never touched
 - **Metadata preservation** — EXIF, GPS, favorite state, rating, and albums are copied to the replacement asset
-- **Live and motion photos** — the still is converted and stays linked to its video; motion photos with an embedded video (Google, Samsung, OnePlus) are stored as the still alone; re-encoding the video to the target codec is on by default and lossy (turn off under Settings → Videos → Advanced video settings); local-only mode saves the video next to the still
+- **Live and motion photos** — the still is converted and stays linked to its video; motion photos with an embedded video (Google, Samsung, OnePlus) are stored as the still alone; re-encoding the video to the target codec is on by default and lossy (turn off **Convert live photo videos** under Settings → Videos); local-only mode saves the video next to the still
 - **Retry and resume** — retries with more compression if the output is larger than the original; a later run skips assets already converted
 - **Run history** — per-asset outcomes for every run; retry only the failures or export them as CSV
 - **Dry-run and live progress** — preview what a run would do, then apply a completed dry run to convert the proposed assets with the settings saved in that dry run; progress arrives over WebSocket
