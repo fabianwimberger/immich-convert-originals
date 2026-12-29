@@ -375,6 +375,10 @@ body {
   flex: none;
 }
 
+.check__text {
+  min-width: 0;
+}
+
 .form {
   display: grid;
   gap: var(--s-3);
@@ -756,7 +760,7 @@ body {
 
 .settings-savebar {
   position: sticky;
-  top: 0;
+  top: calc(-1 * var(--s-4));
   z-index: 4;
   display: flex;
   flex-wrap: nowrap;
@@ -944,18 +948,24 @@ body {
 
 .settings .field > .check {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   width: 100%;
   max-width: none;
   align-items: flex-start;
   gap: var(--s-1) var(--s-2);
 }
 
+.settings .field > .check .check__text {
+  flex: 1 1 auto;
+}
+
 .settings .field > .check .field__default,
 .fieldset__actions .field__default {
+  flex: none;
   margin-left: auto;
   padding-left: var(--s-3);
   text-align: right;
+  white-space: nowrap;
 }
 
 .fieldset {
@@ -1148,6 +1158,7 @@ body {
   }
 
   .settings-savebar {
+    top: 0;
     gap: var(--s-2);
     padding-inline: var(--s-2);
   }

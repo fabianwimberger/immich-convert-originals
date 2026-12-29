@@ -136,7 +136,7 @@ class SettingsPanel {
               </div>
 
               <div class="field" data-field="immich_allow_insecure_ssl">
-                <label class="check"><input id="set-allow-insecure-ssl" type="checkbox" data-setting="immich_allow_insecure_ssl" ${s.immich_allow_insecure_ssl ? "checked" : ""} aria-describedby="hint-immich_allow_insecure_ssl error-immich_allow_insecure_ssl" /> Allow insecure SSL certificates (self-signed) ${fieldDefault("immich_allow_insecure_ssl")}</label>
+                <label class="check"><input id="set-allow-insecure-ssl" type="checkbox" data-setting="immich_allow_insecure_ssl" ${s.immich_allow_insecure_ssl ? "checked" : ""} aria-describedby="hint-immich_allow_insecure_ssl error-immich_allow_insecure_ssl" /> <span class="check__text">Allow insecure SSL certificates (self-signed)</span> ${fieldDefault("immich_allow_insecure_ssl")}</label>
                 ${fieldHint("immich_allow_insecure_ssl")}
                 ${fieldError("immich_allow_insecure_ssl")}
               </div>
@@ -170,12 +170,12 @@ class SettingsPanel {
 
               <div class="settings-stack">
                 <div class="field" data-field="include_archived">
-                  <label class="check"><input id="set-include-archived" type="checkbox" data-setting="include_archived" ${s.include_archived ? "checked" : ""} aria-describedby="hint-include_archived error-include_archived" /> Include archived assets ${fieldDefault("include_archived")}</label>
+                  <label class="check"><input id="set-include-archived" type="checkbox" data-setting="include_archived" ${s.include_archived ? "checked" : ""} aria-describedby="hint-include_archived error-include_archived" /> <span class="check__text">Include archived assets</span> ${fieldDefault("include_archived")}</label>
                   ${fieldHint("include_archived")}
                   ${fieldError("include_archived")}
                 </div>
                 <div class="field" data-field="include_deleted">
-                  <label class="check"><input id="set-include-deleted" type="checkbox" data-setting="include_deleted" ${s.include_deleted ? "checked" : ""} aria-describedby="hint-include_deleted error-include_deleted" /> Include deleted assets ${fieldDefault("include_deleted")}</label>
+                  <label class="check"><input id="set-include-deleted" type="checkbox" data-setting="include_deleted" ${s.include_deleted ? "checked" : ""} aria-describedby="hint-include_deleted error-include_deleted" /> <span class="check__text">Include deleted assets</span> ${fieldDefault("include_deleted")}</label>
                   ${fieldHint("include_deleted")}
                   ${fieldError("include_deleted")}
                 </div>
@@ -324,7 +324,7 @@ class SettingsPanel {
               </div>
 
               <div class="field settings-span" data-field="convert_live_photo_videos">
-                <label class="check"><input id="set-convert-live-photo-videos" type="checkbox" data-setting="convert_live_photo_videos" ${s.convert_live_photo_videos ? "checked" : ""} aria-describedby="hint-convert_live_photo_videos error-convert_live_photo_videos" /> Convert live photo videos ${fieldDefault("convert_live_photo_videos")}</label>
+                <label class="check"><input id="set-convert-live-photo-videos" type="checkbox" data-setting="convert_live_photo_videos" ${s.convert_live_photo_videos ? "checked" : ""} aria-describedby="hint-convert_live_photo_videos error-convert_live_photo_videos" /> <span class="check__text">Convert live photo videos</span> ${fieldDefault("convert_live_photo_videos")}</label>
                 ${fieldHint("convert_live_photo_videos")}
                 ${fieldError("convert_live_photo_videos")}
               </div>
@@ -397,7 +397,7 @@ class SettingsPanel {
               </div>
 
               <div class="field" data-field="local_keep_originals" data-output-mode="local" ${s.output_mode === "local" ? "" : "hidden"}>
-                <label class="check"><input id="set-local-keep-originals" type="checkbox" data-setting="local_keep_originals" ${s.local_keep_originals ? "checked" : ""} aria-describedby="hint-local_keep_originals error-local_keep_originals" /> Keep a copy of the original alongside ${fieldDefault("local_keep_originals")}</label>
+                <label class="check"><input id="set-local-keep-originals" type="checkbox" data-setting="local_keep_originals" ${s.local_keep_originals ? "checked" : ""} aria-describedby="hint-local_keep_originals error-local_keep_originals" /> <span class="check__text">Keep a copy of the original alongside</span> ${fieldDefault("local_keep_originals")}</label>
                 ${fieldHint("local_keep_originals")}
                 ${fieldError("local_keep_originals")}
               </div>
@@ -405,7 +405,7 @@ class SettingsPanel {
               ${numberSettingField({ name: "concurrency", label: "Concurrency", id: "set-concurrency", value: s.concurrency })}
 
               <div class="field settings-span" data-field="upload_external_assets" data-output-mode="upload" ${s.output_mode === "local" ? "hidden" : ""}>
-                <label class="check"><input id="set-upload-external-assets" type="checkbox" data-setting="upload_external_assets" ${s.upload_external_assets ? "checked" : ""} aria-describedby="hint-upload_external_assets error-upload_external_assets" /> Convert external library assets ${fieldDefault("upload_external_assets")}</label>
+                <label class="check"><input id="set-upload-external-assets" type="checkbox" data-setting="upload_external_assets" ${s.upload_external_assets ? "checked" : ""} aria-describedby="hint-upload_external_assets error-upload_external_assets" /> <span class="check__text">Convert external library assets</span> ${fieldDefault("upload_external_assets")}</label>
                 ${fieldHint("upload_external_assets")}
                 ${fieldError("upload_external_assets")}
               </div>
@@ -415,17 +415,17 @@ class SettingsPanel {
                 <div class="fieldset__body">
                   <div class="check-list">
                     <div class="field" data-field="enable_retry">
-                      <label class="check"><input id="set-enable-retry" type="checkbox" data-setting="enable_retry" ${s.enable_retry ? "checked" : ""} aria-describedby="hint-enable_retry error-enable_retry" /> Retry once with stronger compression ${fieldDefault("enable_retry")}</label>
+                      <label class="check"><input id="set-enable-retry" type="checkbox" data-setting="enable_retry" ${s.enable_retry ? "checked" : ""} aria-describedby="hint-enable_retry error-enable_retry" /> <span class="check__text">Retry once with stronger compression</span> ${fieldDefault("enable_retry")}</label>
                       ${fieldHint("enable_retry")}
                       ${fieldError("enable_retry")}
                     </div>
                     <div class="field" data-field="accept_retry_output">
-                      <label class="check"><input id="set-accept-retry-output" type="checkbox" data-setting="accept_retry_output" ${s.accept_retry_output ? "checked" : ""} aria-describedby="hint-accept_retry_output error-accept_retry_output" /> Keep retry output even if still larger ${fieldDefault("accept_retry_output")}</label>
+                      <label class="check"><input id="set-accept-retry-output" type="checkbox" data-setting="accept_retry_output" ${s.accept_retry_output ? "checked" : ""} aria-describedby="hint-accept_retry_output error-accept_retry_output" /> <span class="check__text">Keep retry output even if still larger</span> ${fieldDefault("accept_retry_output")}</label>
                       ${fieldHint("accept_retry_output")}
                       ${fieldError("accept_retry_output")}
                     </div>
                     <div class="field" data-field="allow_larger">
-                      <label class="check"><input id="set-allow-larger" type="checkbox" data-setting="allow_larger" ${s.allow_larger ? "checked" : ""} aria-describedby="hint-allow_larger error-allow_larger" /> Keep larger output without retrying ${fieldDefault("allow_larger")}</label>
+                      <label class="check"><input id="set-allow-larger" type="checkbox" data-setting="allow_larger" ${s.allow_larger ? "checked" : ""} aria-describedby="hint-allow_larger error-allow_larger" /> <span class="check__text">Keep larger output without retrying</span> ${fieldDefault("allow_larger")}</label>
                       ${fieldHint("allow_larger")}
                       ${fieldError("allow_larger")}
                     </div>
@@ -702,6 +702,9 @@ class SettingsPanel {
     );
     groupEl.querySelectorAll('input[type="checkbox"]').forEach((box) => {
       if (!box.disabled) box.checked = checked;
+      if (box.dataset && box.dataset.codec) {
+        box.dataset.sourceChecked = String(checked);
+      }
     });
     this.updateConditionalUI();
     const result = this.computeUpdate();
