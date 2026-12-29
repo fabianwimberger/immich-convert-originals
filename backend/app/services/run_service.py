@@ -148,17 +148,21 @@ def _safe_extension(file_name: str, default: str) -> str:
 
 
 def _assert_within(base_dir: str, path: str) -> str:
-    base_real = os.path.realpath(base_dir)
-    path_real = os.path.realpath(path)
+    """Reject paths that lexically escape base_dir.
+
+    Uses abspath/commonpath instead of realpath so user-managed symlinks
+    (for example a year/month folder on another disk) keep working. Untrusted
+    file names are sanitized before they reach this check; this only catches
+    traversal that escapes the base directory.
+    """
+    base_abs = os.path.abspath(base_dir)
+    path_abs = os.path.abspath(path)
     try:
-        inside = os.path.commonpath([base_real, path_real]) == base_real
+        inside = os.path.commonpath([base_abs, path_abs]) == base_abs
     except ValueError:
         inside = False
-    if not inside or path_real == base_real:
-        raise ValueError(
-            "Unsafe path outside the intended directory "
-            "(symlinked output folders are not followed)"
-        )
+    if not inside or path_abs == base_abs:
+        raise ValueError("Unsafe path outside the intended directory")
     return path
 
 
@@ -458,8 +462,7 @@ def _process_asset_sync(
 
     if output_mode == "local":
         # Validate local paths before downloading/transcoding: a bad filename
-        # or symlinked output folder should fail immediately, not after an
-        # expensive conversion.
+        # should fail immediately, not after an expensive conversion.
         try:
             dest_path = _local_output_path(local_output_dir, asset, target_format)
             if cfg.get("local_keep_originals"):

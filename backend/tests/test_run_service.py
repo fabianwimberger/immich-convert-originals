@@ -326,7 +326,9 @@ class TestPathSafety:
         path = run_service._local_output_path("/out", asset, "avif")
         assert path == "/out/2024/03/Mein Foto (ü).avif"
 
-    def test_local_output_symlink_escape_is_rejected(self, tmp_path, monkeypatch):
+    def test_local_output_follows_symlinked_year_month_folder(
+        self, tmp_path, monkeypatch
+    ):
         local_dir = tmp_path / "output"
         work_dir = tmp_path / "work"
         work_dir.mkdir()
@@ -357,11 +359,20 @@ class TestPathSafety:
 
         result = run_service._process_asset_sync(asset, client, cfg, str(work_dir))
 
-        assert result["status"] == "failed_error"
-        assert "Unsafe path" in result["error"]
-        assert "symlink" in result["error"]
-        assert client.download_calls == 0
-        assert list(outside.iterdir()) == []
+        assert result["status"] == "saved_local"
+        assert client.download_calls == 1
+        assert (outside / "photo.jxl").read_bytes() == b"converted"
+
+    def test_path_within_rejects_parent_traversal(self, tmp_path):
+        with pytest.raises(ValueError, match="Unsafe path"):
+            run_service._path_within(str(tmp_path / "output"), "..", "escape.jpg")
+
+    def test_assert_within_rejects_absolute_path_and_base_itself(self, tmp_path):
+        base = tmp_path / "output"
+        with pytest.raises(ValueError, match="Unsafe path"):
+            run_service._assert_within(str(base), "/etc/passwd")
+        with pytest.raises(ValueError, match="Unsafe path"):
+            run_service._assert_within(str(base), str(base))
 
     def test_unsafe_live_photo_video_name_does_not_write_outside(
         self, tmp_path, monkeypatch
