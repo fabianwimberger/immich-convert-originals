@@ -264,6 +264,18 @@ def _is_video_skip(error: str | None) -> bool:
     return error is not None and error.startswith(("Already ", "Codec excluded"))
 
 
+def _skip_larger_output(result: dict[str, Any]) -> dict[str, Any]:
+    """Skip an asset whose output is larger without recording byte totals.
+
+    Nothing replaced the original, so a skipped asset must not contribute a
+    before/after size pair to the run totals.
+    """
+    result["status"] = "skipped"
+    result["input_bytes"] = 0
+    result["output_bytes"] = 0
+    return result
+
+
 def _detect_image_format_from_metadata(asset: Asset) -> str | None:
     mime_type = asset.original_mime_type.lower() if asset.original_mime_type else None
     if mime_type in _FORMAT_MIME_MAP:
@@ -562,18 +574,15 @@ def _process_asset_sync(
                     is_valid = validate_output(output_path, target_format)
 
                 if not tx.success or not is_valid:
-                    result["status"] = "skipped"
-                    return result
+                    return _skip_larger_output(result)
 
                 output_bytes = tx.output_bytes
                 result["output_bytes"] = output_bytes
 
                 if output_bytes > input_bytes and not cfg["accept_retry_output"]:
-                    result["status"] = "skipped"
-                    return result
+                    return _skip_larger_output(result)
             else:
-                result["status"] = "skipped"
-                return result
+                return _skip_larger_output(result)
 
         converted_video = None
         if (
@@ -786,6 +795,11 @@ async def _persist_asset_result(
     status = result["status"]
     input_bytes = result.get("input_bytes", 0)
     output_bytes = result.get("output_bytes", 0)
+    if status == "skipped":
+        # Skipped assets never replace anything, so they contribute no
+        # before/after bytes to outcomes or run totals.
+        input_bytes = 0
+        output_bytes = 0
 
     increments: dict[str, Any] = {"processed_count": Run.processed_count + 1}
     if status in ("success", "partial_success", "dry_run_preview", "saved_local"):
