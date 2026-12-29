@@ -194,6 +194,170 @@ class TestLocalOutputPaths:
         assert path == "/out/2024/03/originals/photo.jpg"
 
 
+class TestPathSafety:
+    def test_unsafe_filename_is_rejected_before_download(self, tmp_path):
+        asset = _make_asset(file_name="../../escape.jpg")
+        client = FakeClient()
+        result = run_service._process_asset_sync(
+            asset, client, {**BASE_CFG, "dry_run": True}, str(tmp_path)
+        )
+        assert result["status"] == "failed_error"
+        assert "Unsafe file name" in result["error"]
+        assert client.download_calls == 0
+        assert not (tmp_path.parent / "escape.jpg").exists()
+
+    @pytest.mark.parametrize(
+        "file_name",
+        ["sub/photo.jpg", "..\\escape.jpg", "", ".", "..", "photo\x00.jpg"],
+    )
+    def test_path_like_or_empty_filenames_rejected(self, file_name):
+        with pytest.raises(ValueError, match="Unsafe file name"):
+            run_service._safe_original_file_name(file_name)
+
+    @pytest.mark.parametrize("asset_id", ["../evil", "a/b", "..", "", "a\\b"])
+    def test_unsafe_asset_id_is_rejected(self, tmp_path, asset_id):
+        asset = _make_asset(asset_id=asset_id)
+        client = FakeClient()
+        result = run_service._process_asset_sync(
+            asset, client, {**BASE_CFG, "dry_run": True}, str(tmp_path)
+        )
+        assert result["status"] == "failed_error"
+        assert "Unsafe asset ID" in result["error"]
+        assert client.download_calls == 0
+
+    def test_unsafe_target_format_is_rejected(self, tmp_path):
+        asset = _make_asset()
+        client = FakeClient()
+        result = run_service._process_asset_sync(
+            asset,
+            client,
+            {**BASE_CFG, "dry_run": True, "image_target_format": "../../evil"},
+            str(tmp_path),
+        )
+        assert result["status"] == "failed_error"
+        assert "Unsafe target format" in result["error"]
+        assert client.download_calls == 0
+
+    def test_safe_unicode_and_space_filename_is_preserved(self, tmp_path):
+        asset = _make_asset(
+            file_name="Mein Foto (ü).jpg", created_at="2024-03-09T12:00:00Z"
+        )
+        path = run_service._local_output_path("/out", asset, "avif")
+        assert path == "/out/2024/03/Mein Foto (ü).avif"
+
+    def test_local_output_symlink_escape_is_rejected(self, tmp_path, monkeypatch):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        (local_dir / "2023").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (local_dir / "2023" / "06").symlink_to(outside)
+        asset = _make_asset(file_name="photo.jpg", created_at="2023-06-15T00:00:00Z")
+        client = FakeClient()
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(b"converted")
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(work_dir))
+
+        assert result["status"] == "failed_error"
+        assert "Unsafe path" in result["error"]
+        assert list(outside.iterdir()) == []
+
+    def test_unsafe_live_photo_video_name_does_not_write_outside(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        asset = _make_asset(
+            file_name="photo.jpg",
+            created_at="2023-06-15T00:00:00Z",
+            live_photo_video_id="video-1",
+        )
+        video = _make_asset("video-1", file_name="../../escape.MOV", asset_type="VIDEO")
+        client = FakeClient(by_id={"video-1": video})
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(b"converted")
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(work_dir))
+
+        assert result["status"] == "failed_download"
+        assert "Unsafe file name" in result["error"]
+        assert not (local_dir / "2023" / "escape.MOV").exists()
+        assert client.download_calls == 1
+
+    def test_live_photo_video_unsafe_extension_falls_back_to_mp4(
+        self, tmp_path, monkeypatch
+    ):
+        local_dir = tmp_path / "output"
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        asset = _make_asset(
+            file_name="photo.jpg",
+            created_at="2023-06-15T00:00:00Z",
+            live_photo_video_id="video-1",
+        )
+        video = _make_asset("video-1", file_name="clip.weird ext", asset_type="VIDEO")
+        client = FakeClient(by_id={"video-1": video})
+        cfg = {**BASE_CFG, "output_mode": "local", "local_output_dir": str(local_dir)}
+
+        def fake_transcode(
+            inp, out, fmt, quality, jxl_effort=7, motion_photo=False, **_
+        ):
+            with open(out, "wb") as f:
+                f.write(b"converted")
+            return TranscodeResult(
+                success=True,
+                input_path=inp,
+                output_path=out,
+                input_bytes=1000,
+                output_bytes=500,
+                input_format="jpg",
+            )
+
+        monkeypatch.setattr(run_service, "transcode", fake_transcode)
+        monkeypatch.setattr(run_service, "validate_output", lambda path, fmt: True)
+
+        result = run_service._process_asset_sync(asset, client, cfg, str(work_dir))
+
+        assert result["status"] == "saved_local"
+        assert (local_dir / "2023" / "06" / "photo.mp4").exists()
+        assert (local_dir / "2023" / "06" / "photo.jxl").exists()
+
+
 class TestProcessAssetSyncImages:
     def test_already_jxl_skipped_without_download(self, tmp_path):
         asset = _make_asset(mime_type="image/jxl")

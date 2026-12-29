@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import time
@@ -100,28 +101,90 @@ def _get_image_quality(
     return cfg.get(key, 2.0 if retry else 1.0)
 
 
+_SAFE_ASSET_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
+_SAFE_TARGET_FORMAT_RE = re.compile(r"^[a-z0-9]{1,8}$")
+_SAFE_EXTENSION_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
+
+
+def _validate_asset_id(asset_id: str) -> str:
+    if not isinstance(asset_id, str) or not _SAFE_ASSET_ID_RE.fullmatch(asset_id):
+        raise ValueError(f"Unsafe asset ID from Immich: {asset_id!r}")
+    return asset_id
+
+
+def _safe_original_file_name(name: str) -> str:
+    """Accept normal names (including spaces/unicode) but reject any path
+    component, control character or empty name that could escape a directory."""
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        raise ValueError(f"Unsafe file name from Immich: {name!r}")
+    if (
+        "/" in name
+        or "\\" in name
+        or "\x00" in name
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name)
+        or os.path.basename(name) != name
+    ):
+        raise ValueError(f"Unsafe file name from Immich: {name!r}")
+    return name
+
+
+def _safe_target_format(target_format: str) -> str:
+    if not isinstance(target_format, str) or not _SAFE_TARGET_FORMAT_RE.fullmatch(
+        target_format
+    ):
+        raise ValueError(f"Unsafe target format: {target_format!r}")
+    return target_format
+
+
+def _safe_extension(file_name: str, default: str) -> str:
+    name = _safe_original_file_name(file_name)
+    extension = os.path.splitext(name)[1]
+    if extension and _SAFE_EXTENSION_RE.fullmatch(extension):
+        return extension
+    return default
+
+
+def _assert_within(base_dir: str, path: str) -> str:
+    base_real = os.path.realpath(base_dir)
+    path_real = os.path.realpath(path)
+    try:
+        inside = os.path.commonpath([base_real, path_real]) == base_real
+    except ValueError:
+        inside = False
+    if not inside or path_real == base_real:
+        raise ValueError("Unsafe path outside the intended directory")
+    return path
+
+
+def _path_within(base_dir: str, *parts: str) -> str:
+    return _assert_within(base_dir, os.path.join(base_dir, *parts))
+
+
+def _asset_date_parts(asset: Asset) -> tuple[str, str]:
+    created = datetime.fromisoformat(asset.file_created_at)
+    return f"{created.year:04d}", f"{created.month:02d}"
+
+
 def _local_output_dir_for_asset(local_output_dir: str, asset: Asset) -> str:
     """<local_output_dir>/<year>/<month>, from the asset's capture date --
     approximates how Immich itself organizes its own upload folder, without
     trying to read or replicate a specific instance's storage template."""
-    created = datetime.fromisoformat(asset.file_created_at)
-    return os.path.join(local_output_dir, f"{created.year:04d}", f"{created.month:02d}")
+    year, month = _asset_date_parts(asset)
+    return os.path.join(local_output_dir, year, month)
 
 
 def _local_output_path(local_output_dir: str, asset: Asset, target_format: str) -> str:
-    base_name = os.path.splitext(asset.original_file_name)[0]
-    return os.path.join(
-        _local_output_dir_for_asset(local_output_dir, asset),
-        f"{base_name}.{target_format}",
-    )
+    filename = _safe_original_file_name(asset.original_file_name)
+    target_format = _safe_target_format(target_format)
+    base_name = os.path.splitext(filename)[0]
+    year, month = _asset_date_parts(asset)
+    return _path_within(local_output_dir, year, month, f"{base_name}.{target_format}")
 
 
 def _local_original_path(local_output_dir: str, asset: Asset) -> str:
-    return os.path.join(
-        _local_output_dir_for_asset(local_output_dir, asset),
-        "originals",
-        asset.original_file_name,
-    )
+    filename = _safe_original_file_name(asset.original_file_name)
+    year, month = _asset_date_parts(asset)
+    return _path_within(local_output_dir, year, month, "originals", filename)
 
 
 # Best-effort format guess from Immich metadata alone (mime type, then
@@ -275,10 +338,16 @@ def _save_live_photo_video(
     video = client.get_asset_full(asset.live_photo_video_id or "")
     if video is None:
         return "Live photo video not found"
-    extension = os.path.splitext(video.original_file_name)[1] or ".mp4"
-    _, error = client.download_original(
-        video.id, os.path.splitext(still_path)[0] + extension
-    )
+    try:
+        video_id = _validate_asset_id(video.id)
+        extension = _safe_extension(video.original_file_name, ".mp4")
+        target_path = _path_within(
+            os.path.dirname(still_path),
+            os.path.basename(os.path.splitext(still_path)[0] + extension),
+        )
+    except ValueError as e:
+        return str(e)
+    _, error = client.download_original(video_id, target_path)
     return error
 
 
@@ -306,9 +375,15 @@ def _convert_live_photo_video(
     video = client.get_asset_full(asset.live_photo_video_id or "")
     if video is None:
         return None
-    input_bytes, error = client.download_original(video.id, input_path)
+    try:
+        video_id = _validate_asset_id(video.id)
+        _safe_original_file_name(video.original_file_name)
+    except ValueError as e:
+        logger.warning("Keeping live photo video %s: %s", video.id, e)
+        return None
+    input_bytes, error = client.download_original(video_id, input_path)
     if error:
-        logger.warning("Keeping live photo video %s: %s", video.id, error)
+        logger.warning("Keeping live photo video %s: %s", video_id, error)
         return None
 
     attempts = [False, True] if cfg["enable_retry"] else [False]
@@ -335,16 +410,26 @@ def _process_asset_sync(
     """Blocking pipeline for a single asset. Runs on a worker thread."""
     input_path = ""
     output_path = ""
-    video_input_path = os.path.join(work_dir, f"{asset.id}.video.bin")
-    video_output_path = os.path.join(work_dir, f"{asset.id}.video.mp4")
+    video_input_path = ""
+    video_output_path = ""
     result: dict[str, Any] = {
         "status": "unknown",
         "input_bytes": 0,
         "output_bytes": 0,
     }
 
+    try:
+        asset_id = _validate_asset_id(asset.id)
+        file_name = _safe_original_file_name(asset.original_file_name)
+        target_format = _safe_target_format(_get_target_format(asset, cfg))
+        video_input_path = _path_within(work_dir, f"{asset_id}.video.bin")
+        video_output_path = _path_within(work_dir, f"{asset_id}.video.mp4")
+    except ValueError as e:
+        result["status"] = "failed_error"
+        result["error"] = str(e)
+        return result
+
     is_video = asset.type == "VIDEO"
-    target_format = _get_target_format(asset, cfg)
     result["target_format"] = target_format
     dry_run = cfg["dry_run"]
 
@@ -364,10 +449,10 @@ def _process_asset_sync(
         return result
 
     try:
-        input_path = os.path.join(work_dir, f"{asset.id}.bin")
-        output_path = os.path.join(work_dir, f"{asset.id}.{target_format}")
+        input_path = _path_within(work_dir, f"{asset_id}.bin")
+        output_path = _path_within(work_dir, f"{asset_id}.{target_format}")
 
-        input_bytes, error = client.download_original(asset.id, input_path)
+        input_bytes, error = client.download_original(asset_id, input_path)
         if error:
             result["status"] = "failed_download"
             result["error"] = error
@@ -496,19 +581,34 @@ def _process_asset_sync(
         if cfg.get("output_mode", "upload") == "local":
             # Convert-only: write to disk instead of touching Immich at all
             # -- no upload, no delete, original stays exactly as it was.
-            dest_path = _local_output_path(
-                cfg["local_output_dir"], asset, target_format
-            )
+            local_output_dir = cfg["local_output_dir"]
+            try:
+                dest_path = _local_output_path(local_output_dir, asset, target_format)
+                original_dest = (
+                    _local_original_path(local_output_dir, asset)
+                    if cfg.get("local_keep_originals")
+                    else None
+                )
+                video_dest = (
+                    _assert_within(
+                        local_output_dir, os.path.splitext(dest_path)[0] + ".mp4"
+                    )
+                    if converted_video
+                    else None
+                )
+            except ValueError as e:
+                result["status"] = "failed_error"
+                result["error"] = str(e)
+                return result
             os.makedirs(os.path.dirname(dest_path), exist_ok=True)
             shutil.move(output_path, dest_path)
 
-            if cfg.get("local_keep_originals"):
-                original_dest = _local_original_path(cfg["local_output_dir"], asset)
+            if original_dest is not None:
                 os.makedirs(os.path.dirname(original_dest), exist_ok=True)
                 shutil.copy2(input_path, original_dest)
 
-            if converted_video:
-                shutil.move(video_output_path, os.path.splitext(dest_path)[0] + ".mp4")
+            if video_dest is not None:
+                shutil.move(video_output_path, video_dest)
             elif asset.live_photo_video_id:
                 error = _save_live_photo_video(client, asset, dest_path)
                 if error:
@@ -519,7 +619,7 @@ def _process_asset_sync(
             result["status"] = "saved_local"
             return result
 
-        base_name = os.path.splitext(asset.original_file_name)[0]
+        base_name = os.path.splitext(file_name)[0]
         new_filename = f"{base_name}.{target_format}"
         uploaded_ids: list[str] = []
         live_photo_video_id = asset.live_photo_video_id
@@ -556,7 +656,7 @@ def _process_asset_sync(
         uploaded_ids.append(new_asset_id)
 
         success, error = client.copy_asset_data(
-            from_asset_id=asset.id,
+            from_asset_id=asset_id,
             to_asset_id=new_asset_id,
             live_photo_video_id=live_photo_video_id,
         )
@@ -584,7 +684,7 @@ def _process_asset_sync(
                 result["error"] = "Live photo video is not linked to the new asset"
                 return result
 
-        success, error = client.delete_assets([asset.id])
+        success, error = client.delete_assets([asset_id])
         if not success:
             result["status"] = "partial_success"
             result["error"] = error
@@ -822,9 +922,8 @@ async def execute_run(run_id: int) -> None:
         await db.commit()
     await websocket_manager.broadcast({"type": "run_started", "run_id": run_id})
 
-    work_dir = os.path.join(
-        os.environ.get("TEMP_DIR", "/app/temp"), f"run_{run_id}_{uuid.uuid4().hex[:8]}"
-    )
+    temp_dir = os.environ.get("TEMP_DIR", "/app/temp")
+    work_dir = _path_within(temp_dir, f"run_{run_id}_{uuid.uuid4().hex[:8]}")
     os.makedirs(work_dir, exist_ok=True)
 
     error_message = None
