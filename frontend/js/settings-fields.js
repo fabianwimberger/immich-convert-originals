@@ -690,7 +690,7 @@ const FORMAT_NOTES = {
 function formatNote(format) {
   const note = FORMAT_NOTES[format];
   if (!note) return "";
-  return `<p class="field__hint">${note} <a href="https://github.com/fabianwimberger/immich-convert-originals#image-formats" target="_blank" rel="noopener">Format guidance</a></p>`;
+  return `<p class="field__hint">${note} <a href="https://fabianwimberger.github.io/immich-convert-originals/guide/formats/" target="_blank" rel="noopener">Format guidance</a></p>`;
 }
 
 function formatFieldExample(example) {
