@@ -120,12 +120,14 @@ class ReleaseCheckTest(unittest.TestCase):
         (self.root / "DOCKER_LICENSES.md").write_text(
             NOTICE.format(v="2.11.1", r=REPOSITORY)
         )
+        self.python_ref = "python:3.15-alpine"
+        self.uv_ref = "ghcr.io/astral-sh/uv:0.13.5"
         self.python_digest = "sha256:" + "a" * 64
         self.uv_digest = "sha256:" + "b" * 64
         (self.root / "Dockerfile").write_text(
-            f"FROM python:3.15-alpine@sha256:{'0' * 64} AS builder\n"
-            f"COPY --from=ghcr.io/astral-sh/uv:0.13.5@sha256:{'1' * 64} /uv /bin/uv\n"
-            f"FROM python:3.15-alpine@sha256:{'0' * 64}\n"
+            f"FROM {self.python_ref}@sha256:{'0' * 64} AS builder\n"
+            f"COPY --from={self.uv_ref}@sha256:{'1' * 64} /uv /bin/uv\n"
+            f"FROM {self.python_ref}@sha256:{'0' * 64}\n"
         )
         (self.root / "CHANGELOG.md").write_text(
             "# Changelog\n\nIntro.\n\n## [v2.11.1] - 2026-12-13\n\nOld entry.\n"
@@ -137,9 +139,7 @@ class ReleaseCheckTest(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def run_check(
-        self, rebuilt="rebuilt.json", python_digest=None, uv_digest=None
-    ):
+    def run_check(self, rebuilt="rebuilt.json", image_digests=None):
         argv = [
             "release_check.py",
             "v2.11.1",
@@ -158,8 +158,8 @@ class ReleaseCheckTest(unittest.TestCase):
             "--body",
             str(self.root / "body.md"),
         ]
-        if python_digest:
-            argv += ["--python-digest", python_digest, "--uv-digest", uv_digest]
+        for ref, digest in image_digests or []:
+            argv += ["--image-digest", f"{ref}={digest}"]
         output = io.StringIO()
         with (
             patch.object(release_check, "ROOT", self.root),
@@ -224,41 +224,120 @@ class ReleaseCheckTest(unittest.TestCase):
 
     def test_updates_pinned_base_images_in_dockerfile(self):
         outputs = self.run_check(
-            python_digest=self.python_digest, uv_digest=self.uv_digest
+            image_digests=[
+                (self.python_ref, self.python_digest),
+                (self.uv_ref, self.uv_digest),
+            ]
         )
 
         self.assertEqual(outputs["status"], "prepared")
         dockerfile = (self.root / "Dockerfile").read_text()
         self.assertIn(
-            f"FROM python:3.15-alpine@{self.python_digest} AS builder", dockerfile
+            f"FROM {self.python_ref}@{self.python_digest} AS builder", dockerfile
         )
-        self.assertIn(f"FROM python:3.15-alpine@{self.python_digest}\n", dockerfile)
+        self.assertIn(f"FROM {self.python_ref}@{self.python_digest}\n", dockerfile)
         self.assertIn(
-            f"COPY --from=ghcr.io/astral-sh/uv:0.13.5@{self.uv_digest} /uv /bin/uv",
+            f"COPY --from={self.uv_ref}@{self.uv_digest} /uv /bin/uv",
             dockerfile,
         )
         self.assertNotIn("0" * 64, dockerfile)
         self.assertNotIn("1" * 64, dockerfile)
 
+    def test_updates_pins_after_a_base_image_tag_bump(self):
+        bumped_python = "python:3.16-alpine"
+        bumped_uv = "ghcr.io/astral-sh/uv:0.14.0"
+        (self.root / "Dockerfile").write_text(
+            f"FROM {bumped_python}@sha256:{'2' * 64} AS builder\n"
+            f"COPY --from={bumped_uv}@sha256:{'3' * 64} /uv /bin/uv\n"
+            f"FROM {bumped_python}@sha256:{'2' * 64}\n"
+        )
+        with patch.object(release_check, "ROOT", self.root):
+            refs = release_check.dockerfile_image_refs()
+        self.assertEqual(refs, [bumped_python, bumped_uv])
+
+        outputs = self.run_check(
+            image_digests=[
+                (bumped_python, self.python_digest),
+                (bumped_uv, self.uv_digest),
+            ]
+        )
+
+        self.assertEqual(outputs["status"], "prepared")
+        dockerfile = (self.root / "Dockerfile").read_text()
+        self.assertIn(f"FROM {bumped_python}@{self.python_digest}", dockerfile)
+        self.assertIn(f"COPY --from={bumped_uv}@{self.uv_digest}", dockerfile)
+        self.assertNotIn("2" * 64, dockerfile)
+        self.assertNotIn("3" * 64, dockerfile)
+
+    def test_writes_fresh_dockerfile_for_discovered_pins(self):
+        pairs = [
+            (self.python_ref, self.python_digest),
+            (self.uv_ref, self.uv_digest),
+        ]
+        destination = self.root / "Dockerfile.fresh"
+        with patch.object(release_check, "ROOT", self.root):
+            release_check.write_dockerfile_fresh(pairs, destination)
+        fresh = destination.read_text()
+        self.assertIn(f"FROM {self.python_ref}@{self.python_digest}", fresh)
+        self.assertIn(f"COPY --from={self.uv_ref}@{self.uv_digest}", fresh)
+        self.assertNotIn("0" * 64, fresh)
+        self.assertNotIn("1" * 64, fresh)
+
     def test_rejects_invalid_base_image_digest(self):
         with self.assertRaises(ValueError):
-            release_check.update_dockerfile_pins("sha256:short", self.uv_digest)
+            release_check.update_dockerfile_pins(
+                {self.python_ref: "sha256:short", self.uv_ref: self.uv_digest}
+            )
         self.assertEqual(
             (self.root / "Dockerfile").read_text().count("0" * 64), 2
         )
 
-    def test_inserts_release_below_unreleased_heading(self):
+    def test_workflow_does_not_hardcode_base_image_tags(self):
+        workflow = (
+            release_check.ROOT / ".github" / "workflows" / "release-check.yml"
+        ).read_text()
+        self.assertNotIn("python:3.15", workflow)
+        self.assertNotIn("uv:0.13.5", workflow)
+        self.assertIn("dockerfile_image_refs", workflow)
+        self.assertIn("write_dockerfile_fresh", workflow)
+
+    def test_inserts_release_below_unreleased_heading_and_consumes_notes(self):
         changelog = self.root / "CHANGELOG.md"
         changelog.write_text(
             "# Changelog\n\nIntro.\n\n## [Unreleased]\n\n"
             "### Security\n\n- note.\n\n## [v2.11.1] - 2026-12-13\n\nOld entry.\n"
         )
         with patch.object(release_check, "ROOT", self.root):
-            release_check.add_changelog_entry("## [v2.11.2] - 2026-12-21\n\nNew.\n\n")
+            release_check.add_changelog_entry(
+                "## [v2.11.2] - 2026-12-21\n\nNew.\n\n"
+                "### Security\n\n- fixed CVE.\n\n"
+            )
         text = changelog.read_text()
+        unreleased = text[text.index("## [Unreleased]") : text.index("## [v2.11.2]")]
+        self.assertNotIn("- note.", unreleased)
         self.assertLess(text.index("## [Unreleased]"), text.index("## [v2.11.2]"))
         self.assertLess(text.index("## [v2.11.2]"), text.index("## [v2.11.1]"))
-        self.assertIn("- note.", text)
+        release = text[text.index("## [v2.11.2]") : text.index("## [v2.11.1]")]
+        self.assertIn("- note.", release)
+        self.assertIn("- fixed CVE.", release)
+        self.assertEqual(release.count("### Security"), 1)
+
+    def test_release_entry_consumes_unreleased_notes(self):
+        changelog = self.root / "CHANGELOG.md"
+        changelog.write_text(
+            "# Changelog\n\nIntro.\n\n## [Unreleased]\n\n"
+            "### Security\n\n- unreleased note.\n\n"
+            "## [v2.11.1] - 2026-12-13\n\nOld entry.\n"
+        )
+        outputs = self.run_check()
+        self.assertEqual(outputs["status"], "prepared")
+        text = changelog.read_text()
+        unreleased = text[text.index("## [Unreleased]") : text.index("## [v2.11.2]")]
+        self.assertNotIn("unreleased note", unreleased)
+        release = text[text.index("## [v2.11.2]") : text.index("## [v2.11.1]")]
+        self.assertIn("unreleased note", release)
+        self.assertIn("CVE-2026-0002", release)
+        self.assertEqual(release.count("### Security"), 1)
 
     def test_does_nothing_when_the_rebuild_fixes_nothing(self):
         outputs = self.run_check(rebuilt="released.json")
