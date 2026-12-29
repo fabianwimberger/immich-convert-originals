@@ -148,7 +148,7 @@ const SETTINGS_FIELDS = {
     default: "Upload to Immich",
   },
   local_output_dir: {
-    description: "Local output directory path inside the container with year/month subfolders; mount it as a volume to reach the files.",
+    description: "Local output directory path inside the container with year/month subfolders; mount it as a volume to reach the files. Duplicate names get a -2, -3 suffix instead of overwriting.",
     default: "/app/output",
     example: "e.g. /app/output",
   },
