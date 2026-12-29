@@ -6,20 +6,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
 from app.config import settings
-from app.security import (
-    host_is_allowed,
-    is_state_changing_method,
-    normalize_origin,
-    origin_allowed_by_cors,
-    origin_matches_request,
-    referer_matches_request,
-    request_origin_schemes,
-)
 
 logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL, logging.INFO),
@@ -61,24 +51,10 @@ app = FastAPI(
 )
 
 
-def _normalized_cors_origins(origins: list[str]) -> list[str]:
-    normalized = []
-    for origin in origins:
-        value = str(origin).strip()
-        if not value:
-            continue
-        if value == "*":
-            normalized.append("*")
-            continue
-        canonical = normalize_origin(value)
-        normalized.append(canonical if canonical is not None else value)
-    return normalized
-
-
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_normalized_cors_origins(settings.CORS_ORIGINS),
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -115,43 +91,8 @@ def _is_docs_path(path: str) -> bool:
     )
 
 
-def _is_cross_site_request(request: Request) -> bool:
-    # Browser metadata: reliable behind proxies that rewrite Host or omit
-    # X-Forwarded-Proto.
-    fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
-    if fetch_site == "same-origin":
-        return False
-
-    host = request.headers.get("host", "")
-    schemes = request_origin_schemes(
-        request.url.scheme, request.headers.get("x-forwarded-proto")
-    )
-    origin = request.headers.get("origin")
-    if origin is not None:
-        if origin_allowed_by_cors(origin, settings.CORS_ORIGINS):
-            return False
-        if fetch_site == "cross-site":
-            return True
-        return not origin_matches_request(origin, schemes, host)
-    if fetch_site == "cross-site":
-        return True
-    referer = request.headers.get("referer")
-    if referer is not None:
-        return not referer_matches_request(referer, schemes, host)
-    # No Origin/Referer: curl and other scripts, which have no ambient cookies
-    # or auth to abuse in a CSRF attack.
-    return False
-
-
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
-    if not host_is_allowed(request.headers.get("host"), settings.TRUSTED_HOSTS):
-        return JSONResponse(status_code=403, content={"detail": "Host not allowed"})
-    if is_state_changing_method(request.method) and _is_cross_site_request(request):
-        return JSONResponse(
-            status_code=403, content={"detail": "Cross-origin request blocked"}
-        )
-
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     if not _is_docs_path(request.url.path):

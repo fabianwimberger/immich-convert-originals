@@ -113,8 +113,7 @@ Everything behavioral — Immich connection, encoding defaults, filters, output 
 | `DATABASE_PATH` | Path to the app's SQLite database (settings + run history) | `/app/data/app.db` |
 | `TEMP_DIR` | Scratch directory for in-flight downloads/transcodes | `/app/temp` |
 | `LOG_LEVEL` | Log verbosity | `INFO` |
-| `CORS_ORIGINS` | Comma-separated origins allowed to call the API and send state-changing requests (scheme/host case, default port and trailing slash are normalized) | `http://localhost:8000,http://127.0.0.1:8000` |
-| `TRUSTED_HOSTS` | Optional comma-separated hostnames allowed in the `Host` header (DNS-rebinding guard); empty accepts any host | empty |
+| `CORS_ORIGINS` | Comma-separated origins allowed to call the API | `http://localhost:8000,http://127.0.0.1:8000` |
 
 ## Image formats
 
@@ -144,11 +143,9 @@ They apply to both the first pass and the retry pass, and to live photo videos w
 
 ## Security & Safety
 
-**USE AT YOUR OWN RISK.** In upload mode this tool deletes originals after conversion (recoverable via Immich trash for 30 days) — always back up first and test on a small selection before converting a whole library. The web UI has no built-in authentication — it's intended for a trusted home network or behind your own reverse-proxy auth; don't expose it directly to the internet. State-changing requests with a mismatched `Origin`/`Referer` are rejected, unless the `Origin` is listed in `CORS_ORIGINS` or the browser sends `Sec-Fetch-Site: same-origin`; `Sec-Fetch-Site: cross-site` is rejected and scripts without those headers keep working.
+**USE AT YOUR OWN RISK.** In upload mode this tool deletes originals after conversion (recoverable via Immich trash for 30 days) — always back up first and test on a small selection before converting a whole library. The web UI has no built-in authentication — it's intended for a trusted home network or behind your own reverse-proxy auth; don't expose it directly to the internet.
 
-The web UI sends a Content-Security-Policy that limits scripts to same-origin files (inline styles and `ws:`/`wss:` connections stay allowed, and `/docs` and `/redoc` are exempt) and `X-Frame-Options: DENY` so it cannot be embedded in a frame. The DNS-rebinding `Host` check is optional and off by default: unless `TRUSTED_HOSTS` is configured, any `Host` header is accepted.
-
-Behind a TLS-terminating reverse proxy, forward `X-Forwarded-Proto` (http/https, or ws/wss for WebSocket upgrades) and keep the original `Host`; if the proxy rewrites `Host` or omits `X-Forwarded-Proto`, list the public origin in `CORS_ORIGINS`. Entries are normalized for scheme/host case, default ports and trailing slashes.
+The web UI sends a Content-Security-Policy that limits scripts to same-origin files (inline styles and `ws:`/`wss:` connections stay allowed, and `/docs` and `/redoc` are exempt) and `X-Frame-Options: DENY` so it cannot be embedded in a frame.
 
 ## Troubleshooting
 

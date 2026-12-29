@@ -10,8 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Responses now send a Content-Security-Policy that limits scripts to same-origin files, plus `X-Frame-Options: DENY`, so embedding the web UI in a frame or iframe is blocked. Inline styles and WebSocket connections to any `ws:`/`wss:` host stay allowed for the UI, and `/docs` and `/redoc` skip the header.
-- State-changing requests with a mismatched `Origin`/`Referer` are rejected. An origin listed in `CORS_ORIGINS` is accepted, as is a browser's `Sec-Fetch-Site: same-origin`; `Sec-Fetch-Site: cross-site` is rejected and scripts without those headers keep working. `CORS_ORIGINS` entries are normalized (scheme/host case, default port, trailing slash).
-- Behind a reverse proxy, forward `X-Forwarded-Proto` (including `ws`/`wss` for WebSockets) and keep the original `Host`, or list the public origin in `CORS_ORIGINS`. The DNS-rebinding `Host` check is optional and off by default: any `Host` is accepted unless `TRUSTED_HOSTS` is set.
 - Changing the Immich API base URL now clears the stored API key, so the key must be re-entered for the new server.
 - Run snapshots no longer store the API key; existing snapshots are scrubbed at startup and the SQLite file is vacuumed. Older runs and previews only run while Settings points at the same server. If you upgrade from a version that stored keys in run snapshots, rotate that Immich API key. Retrying failed assets and applying a preview now return 424 when the key for the run's server is missing.
 - Redirects from Immich to a different scheme, host or port are refused instead of forwarding the API key.
