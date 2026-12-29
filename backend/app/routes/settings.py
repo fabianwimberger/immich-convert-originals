@@ -14,6 +14,7 @@ from app.models.schemas import (
     TestConnectionResponse,
 )
 from app.models.settings import SETTINGS_ROW_ID, Settings
+from app.security import normalize_immich_api_base
 from app.services.immich_client import ImmichClient
 
 router = APIRouter()
@@ -43,11 +44,23 @@ async def update_settings(data: SettingsUpdate, db: AsyncSession = Depends(get_d
         for key, value in data.model_dump(exclude_unset=True).items()
         if value is not None
     }
+    key_cleared = False
+    if "immich_api_base" in updates and normalize_immich_api_base(
+        updates["immich_api_base"]
+    ) != normalize_immich_api_base(row.immich_api_base):
+        # The stored key belongs to the old server. Never let it follow a URL
+        # change unless the request supplies a replacement key for the new one.
+        new_key = updates.get("immich_api_key")
+        if not (new_key and new_key.strip()):
+            key_cleared = bool(row.immich_api_key)
+            updates["immich_api_key"] = ""
     for key, value in updates.items():
         setattr(row, key, value)
     await db.commit()
     await db.refresh(row)
-    return SettingsResponse.from_settings(row)
+    response = SettingsResponse.from_settings(row)
+    response.immich_api_key_cleared = key_cleared
+    return response
 
 
 @router.post("/test-connection", response_model=TestConnectionResponse)
@@ -55,8 +68,21 @@ async def test_connection(
     data: TestConnectionRequest, db: AsyncSession = Depends(get_db)
 ):
     row = await get_settings_row(db)
-    api_base = data.immich_api_base or row.immich_api_base
-    api_key = data.immich_api_key or row.immich_api_key
+    supplied_base = data.immich_api_base or None
+    supplied_key = data.immich_api_key or None
+    if supplied_base and normalize_immich_api_base(
+        supplied_base
+    ) != normalize_immich_api_base(row.immich_api_base):
+        api_base = supplied_base
+        if not (supplied_key and supplied_key.strip()):
+            return TestConnectionResponse(
+                ok=False,
+                error="API key is required when testing a different API base URL",
+            )
+        api_key = supplied_key
+    else:
+        api_base = supplied_base or row.immich_api_base
+        api_key = supplied_key or row.immich_api_key
 
     if not api_base or not api_key:
         return TestConnectionResponse(ok=False, error="API base and key are required")

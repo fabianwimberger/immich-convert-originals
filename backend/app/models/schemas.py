@@ -5,11 +5,12 @@ import shlex
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from app.models.asset_outcome import AssetOutcome as AssetOutcomeRow
 from app.models.run import Run as RunRow
 from app.models.settings import Settings as SettingsRow
+from app.security import validate_immich_api_base
 from app.video_codecs import SOURCE_VIDEO_CODECS, X265_PRESETS
 
 MAX_CUSTOM_ARGS_LENGTH = 2000
@@ -63,6 +64,7 @@ class SettingsResponse(BaseModel):
 
     immich_api_base: str
     immich_api_key_set: bool
+    immich_api_key_cleared: bool = False
     immich_allow_insecure_ssl: bool
     asset_types: str
     include_archived: bool
@@ -188,6 +190,13 @@ class SettingsUpdate(BaseModel):
     image_magick_args: CustomArgs = None
     video_ffmpeg_args: CustomArgs = None
 
+    @field_validator("immich_api_base")
+    @classmethod
+    def _check_immich_api_base(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        return validate_immich_api_base(value)
+
 
 class TestConnectionRequest(BaseModel):
     """Optional override so the connection can be tested before saving."""
@@ -195,6 +204,13 @@ class TestConnectionRequest(BaseModel):
     immich_api_base: str | None = None
     immich_api_key: str | None = None
     immich_allow_insecure_ssl: bool | None = None
+
+    @field_validator("immich_api_base")
+    @classmethod
+    def _check_immich_api_base(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        return validate_immich_api_base(value)
 
 
 class TestConnectionResponse(BaseModel):

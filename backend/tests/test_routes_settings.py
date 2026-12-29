@@ -177,6 +177,93 @@ class TestUpdateSettings:
         resp = await client.put("/api/settings", json={"image_cjxl_args": "-a\u0000b"})
         assert resp.status_code == 422
 
+    async def test_changing_api_base_clears_stored_key(self, client):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://old.example.com/api/",
+                "immich_api_key": "secret-key",
+            },
+        )
+        resp = await client.put(
+            "/api/settings",
+            json={"immich_api_base": "https://new.example.com/api/"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["immich_api_base"] == "https://new.example.com/api/"
+        assert data["immich_api_key_set"] is False
+        assert data["immich_api_key_cleared"] is True
+        assert (await client.get("/api/settings")).json()["immich_api_key_set"] is False
+
+    async def test_trivial_api_base_normalization_keeps_stored_key(self, client):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://photos.example.com/api/",
+                "immich_api_key": "secret-key",
+            },
+        )
+        resp = await client.put(
+            "/api/settings",
+            json={"immich_api_base": "HTTPS://PHOTOS.EXAMPLE.COM:443/api"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["immich_api_key_set"] is True
+        assert resp.json()["immich_api_key_cleared"] is False
+
+    async def test_changing_api_base_with_new_key_keeps_new_key(self, client):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://old.example.com/api/",
+                "immich_api_key": "old-key",
+            },
+        )
+        resp = await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://new.example.com/api/",
+                "immich_api_key": "new-key",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["immich_api_key_set"] is True
+        assert resp.json()["immich_api_key_cleared"] is False
+
+    async def test_changing_api_base_with_empty_key_clears_stored_key(self, client):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://old.example.com/api/",
+                "immich_api_key": "old-key",
+            },
+        )
+        resp = await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://new.example.com/api/",
+                "immich_api_key": "",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["immich_api_key_set"] is False
+
+    @pytest.mark.parametrize(
+        "api_base",
+        [
+            "ftp://photos.example.com/api/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://",
+            "not a url",
+            "http://photos.example.com/api/\nInjected: header",
+        ],
+    )
+    async def test_invalid_api_base_scheme_rejected(self, client, api_base):
+        resp = await client.put("/api/settings", json={"immich_api_base": api_base})
+        assert resp.status_code == 422
+
 
 class TestConnectionCheck:
     async def test_missing_credentials(self, client):
@@ -306,6 +393,94 @@ class TestConnectionCheck:
         )
         resp = await client.post("/api/settings/test-connection", json={})
         assert resp.json()["ok"] is True
+
+    async def test_different_api_base_requires_key_in_request(
+        self, client, monkeypatch
+    ):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://saved.example.com/api/",
+                "immich_api_key": "saved-key",
+            },
+        )
+        called = False
+
+        class FakeImmichClient:
+            def __init__(self, **kwargs):
+                nonlocal called
+                called = True
+
+        monkeypatch.setattr("app.routes.settings.ImmichClient", FakeImmichClient)
+        resp = await client.post(
+            "/api/settings/test-connection",
+            json={"immich_api_base": "https://new.example.com/api/"},
+        )
+        data = resp.json()
+        assert data["ok"] is False
+        assert "API key is required" in data["error"]
+        assert called is False
+
+    @responses.activate
+    async def test_different_api_base_uses_supplied_key(self, client):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://old.example.com/api/",
+                "immich_api_key": "old-key",
+            },
+        )
+        responses.add(
+            responses.POST,
+            "https://new.example.com/api/search/metadata",
+            json={"assets": {"items": [], "nextCursor": None}},
+        )
+        responses.add(
+            responses.GET,
+            "https://new.example.com/api/server/version",
+            json={"major": 4, "minor": 0, "patch": 0},
+        )
+        resp = await client.post(
+            "/api/settings/test-connection",
+            json={
+                "immich_api_base": "https://new.example.com/api/",
+                "immich_api_key": "new-key",
+            },
+        )
+        assert resp.json()["ok"] is True
+        assert resp.json()["server_version"] == "4.0.0"
+        assert responses.calls[0].request.headers["x-api-key"] == "new-key"
+
+    @responses.activate
+    async def test_same_api_base_after_normalization_uses_saved_key(self, client):
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://saved.example.com/api/",
+                "immich_api_key": "saved-key",
+            },
+        )
+        responses.add(
+            responses.POST,
+            "https://saved.example.com/api/search/metadata",
+            json={"assets": {"items": [], "nextCursor": None}},
+        )
+        resp = await client.post(
+            "/api/settings/test-connection",
+            json={"immich_api_base": "https://saved.example.com/api"},
+        )
+        assert resp.json()["ok"] is True
+        assert responses.calls[0].request.headers["x-api-key"] == "saved-key"
+
+    @pytest.mark.parametrize(
+        "api_base", ["ftp://host/api", "file:///etc/passwd", "https://"]
+    )
+    async def test_invalid_api_base_rejected(self, client, api_base):
+        resp = await client.post(
+            "/api/settings/test-connection",
+            json={"immich_api_base": api_base, "immich_api_key": "key"},
+        )
+        assert resp.status_code == 422
 
 
 class TestVideoCodecSettings:

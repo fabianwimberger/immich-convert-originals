@@ -9,11 +9,48 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
 logger = logging.getLogger(__name__)
+
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+_MAX_REDIRECTS = 10
+
+
+def _effective_port(parts) -> int | None:
+    if parts.port is not None:
+        return parts.port
+    if parts.scheme.lower() == "http":
+        return 80
+    if parts.scheme.lower() == "https":
+        return 443
+    return None
+
+
+def _is_same_host_redirect(source_url: str, target_url: str) -> bool:
+    """Redirects may stay on the same scheme/host/port, or upgrade the same
+    host from http to https. Anything else would hand x-api-key to another
+    origin."""
+    try:
+        source = urlsplit(source_url)
+        target = urlsplit(target_url)
+    except ValueError:
+        return False
+    if not target.hostname or target.scheme.lower() not in ("http", "https"):
+        return False
+    if not source.hostname or source.hostname.lower() != target.hostname.lower():
+        return False
+    source_scheme = source.scheme.lower()
+    target_scheme = target.scheme.lower()
+    if source_scheme == target_scheme:
+        return _effective_port(source) == _effective_port(target)
+    if source_scheme == "http" and target_scheme == "https":
+        return _effective_port(source) == _effective_port(target) or (
+            source.port is None and target.port is None
+        )
+    return False
 
 
 @dataclass(frozen=True)
@@ -167,6 +204,51 @@ class ImmichClient:
                 cls._session = session
             return cls._session
 
+    @staticmethod
+    def _send_with_redirects(
+        send, method: str, url: str, *, headers, timeout, verify, body=None
+    ) -> requests.Response:
+        """Follow redirects manually so the API key never crosses origins.
+
+        requests keeps custom headers on redirects, so a redirect to another
+        host would leak x-api-key. Same-host redirects (trailing slash, path
+        changes, http->https upgrade) still work.
+        """
+        current_method = method
+        current_url = url
+        current_body = dict(body or {})
+        for _ in range(_MAX_REDIRECTS + 1):
+            response = send(
+                current_method,
+                current_url,
+                headers=headers,
+                timeout=timeout,
+                verify=verify,
+                allow_redirects=False,
+                **current_body,
+            )
+            if response.status_code not in _REDIRECT_STATUSES:
+                return response
+            location = response.headers.get("location")
+            if not location:
+                return response
+            target_url = urljoin(current_url, location)
+            if not _is_same_host_redirect(current_url, target_url):
+                response.close()
+                raise RuntimeError(
+                    f"Refusing to follow redirect to a different host: {target_url}"
+                )
+            if response.status_code == 303 or (
+                response.status_code in (301, 302)
+                and current_method not in ("GET", "HEAD")
+            ):
+                current_method = "GET"
+                for key in ("json", "data", "files"):
+                    current_body.pop(key, None)
+            response.close()
+            current_url = target_url
+        raise RuntimeError("Too many redirects")
+
     def _request_with_retry(self, method: str, url: str, **kwargs) -> requests.Response:
         last_error = None
         extra_headers = kwargs.pop("headers", {})
@@ -176,13 +258,14 @@ class ImmichClient:
         for attempt in range(self.retry_max + 1):
             response = None
             try:
-                response = session.request(
+                response = self._send_with_redirects(
+                    session.request,
                     method,
                     url,
                     headers=merged_headers,
                     timeout=self._timeout,
                     verify=self._verify_ssl,
-                    **kwargs,
+                    body=kwargs,
                 )
 
                 if response.status_code == 401:
@@ -527,52 +610,56 @@ class ImmichClient:
 
         upload_filename = filename or os.path.basename(file_path)
         last_error = None
+
+        def send(method: str, request_url: str, **kwargs):
+            if method == "POST":
+                with open(file_path, "rb") as f:
+                    kwargs["files"] = {"assetData": (upload_filename, f)}
+                    return requests.request(method, request_url, **kwargs)
+            return requests.request(method, request_url, **kwargs)
+
         for attempt in range(self.retry_max + 1):
             try:
-                with open(file_path, "rb") as f:
-                    files = {"assetData": (upload_filename, f)}
-                    response = requests.request(
-                        "POST",
-                        url,
-                        headers=self._default_headers,
-                        files=files,
-                        data=data,
-                        timeout=self._upload_timeout,
-                        verify=self._verify_ssl,
-                    )
+                response = self._send_with_redirects(
+                    send,
+                    "POST",
+                    url,
+                    headers=self._default_headers,
+                    timeout=self._upload_timeout,
+                    verify=self._verify_ssl,
+                    body={"data": data},
+                )
 
-                    if response.status_code == 401:
-                        return None, "Authentication failed - check IMMICH_API_KEY"
-                    if response.status_code == 403:
-                        return None, "Forbidden - API key lacks required permissions"
+                if response.status_code == 401:
+                    return None, "Authentication failed - check IMMICH_API_KEY"
+                if response.status_code == 403:
+                    return None, "Forbidden - API key lacks required permissions"
 
-                    if response.status_code == 429 or response.status_code >= 500:
-                        if attempt < self.retry_max:
-                            time.sleep(
-                                self.retry_backoff
-                                * (2**attempt)
-                                * random.uniform(0.5, 1.5)
-                            )
-                            continue
-
-                    if response.status_code in (200, 201):
-                        result = response.json()
-                        asset_id = result.get("id")
-                        if asset_id and result.get("status") == "duplicate":
-                            error = self._restore_if_trashed(asset_id)
-                            if error:
-                                return None, error
-                        return asset_id, None
-                    else:
-                        try:
-                            error_detail = response.json()
-                            error_msg = error_detail.get("message", str(error_detail))
-                        except Exception:
-                            error_msg = response.text or "Unknown error"
-                        return (
-                            None,
-                            f"Upload failed: HTTP {response.status_code} - {error_msg}",
+                if response.status_code == 429 or response.status_code >= 500:
+                    if attempt < self.retry_max:
+                        time.sleep(
+                            self.retry_backoff * (2**attempt) * random.uniform(0.5, 1.5)
                         )
+                        continue
+
+                if response.status_code in (200, 201):
+                    result = response.json()
+                    asset_id = result.get("id")
+                    if asset_id and result.get("status") == "duplicate":
+                        error = self._restore_if_trashed(asset_id)
+                        if error:
+                            return None, error
+                    return asset_id, None
+                else:
+                    try:
+                        error_detail = response.json()
+                        error_msg = error_detail.get("message", str(error_detail))
+                    except Exception:
+                        error_msg = response.text or "Unknown error"
+                    return (
+                        None,
+                        f"Upload failed: HTTP {response.status_code} - {error_msg}",
+                    )
             except requests.RequestException as e:
                 last_error = e
                 if attempt < self.retry_max:

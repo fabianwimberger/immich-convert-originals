@@ -252,6 +252,137 @@ class TestRequestWithRetry:
             client._request_with_retry("GET", "https://example.com/api/test")
 
 
+class TestRedirects:
+    @responses.activate
+    def test_same_host_redirect_keeps_api_key(self, client):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": "/api/new"},
+        )
+        responses.add(
+            responses.GET,
+            "https://example.com/api/new",
+            json={"ok": True},
+        )
+        response = client._request_with_retry("GET", "https://example.com/api/old")
+        assert response.status_code == 200
+        assert response.json() == {"ok": True}
+        assert len(responses.calls) == 2
+        assert responses.calls[1].request.headers["x-api-key"] == "test_key"
+
+    @responses.activate
+    def test_http_to_https_same_host_upgrade_is_followed(self, client):
+        responses.add(
+            responses.GET,
+            "http://example.com/api/old",
+            status=301,
+            headers={"Location": "https://example.com/api/new"},
+        )
+        responses.add(
+            responses.GET,
+            "https://example.com/api/new",
+            json={"ok": True},
+        )
+        response = client._request_with_retry("GET", "http://example.com/api/old")
+        assert response.status_code == 200
+        assert len(responses.calls) == 2
+
+    @responses.activate
+    def test_cross_host_redirect_is_refused_before_second_request(self, client):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": "https://evil.example/api/new"},
+        )
+        responses.add(
+            responses.GET,
+            "https://evil.example/api/new",
+            json={"stolen": True},
+        )
+        with pytest.raises(RuntimeError, match="different host"):
+            client._request_with_retry("GET", "https://example.com/api/old")
+        assert len(responses.calls) == 1
+        assert "evil.example" not in responses.calls[0].request.url
+
+    @responses.activate
+    def test_same_host_different_port_is_refused(self, client):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": "https://example.com:8443/api/new"},
+        )
+        with pytest.raises(RuntimeError, match="different host"):
+            client._request_with_retry("GET", "https://example.com/api/old")
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_https_downgrade_to_http_is_refused(self, client):
+        responses.add(
+            responses.GET,
+            "https://example.com/api/old",
+            status=302,
+            headers={"Location": "http://example.com/api/new"},
+        )
+        with pytest.raises(RuntimeError, match="different host"):
+            client._request_with_retry("GET", "https://example.com/api/old")
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_upload_cross_host_redirect_is_refused(self, client, tmp_path):
+        responses.add(
+            responses.POST,
+            "https://example.com/api/assets",
+            status=307,
+            headers={"Location": "https://evil.example/api/assets"},
+        )
+        responses.add(
+            responses.POST,
+            "https://evil.example/api/assets",
+            json={"id": "new-asset"},
+            status=201,
+        )
+        file_path = tmp_path / "upload.bin"
+        file_path.write_bytes(b"data")
+        asset_id, error = client.upload_asset(
+            file_path=str(file_path),
+            file_created_at="2023-01-01T00:00:00Z",
+            file_modified_at="2023-01-01T00:00:00Z",
+        )
+        assert asset_id is None
+        assert "different host" in error
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_upload_same_host_redirect_is_followed(self, client, tmp_path):
+        responses.add(
+            responses.POST,
+            "https://example.com/api/assets",
+            status=307,
+            headers={"Location": "/api/v2/assets"},
+        )
+        responses.add(
+            responses.POST,
+            "https://example.com/api/v2/assets",
+            json={"id": "new-asset"},
+            status=201,
+        )
+        file_path = tmp_path / "upload.bin"
+        file_path.write_bytes(b"data")
+        asset_id, error = client.upload_asset(
+            file_path=str(file_path),
+            file_created_at="2023-01-01T00:00:00Z",
+            file_modified_at="2023-01-01T00:00:00Z",
+        )
+        assert asset_id == "new-asset"
+        assert error is None
+        assert len(responses.calls) == 2
+        assert responses.calls[1].request.headers["x-api-key"] == "test_key"
+
+
 SEARCH_URL = "https://example.com/api/search/metadata"
 
 

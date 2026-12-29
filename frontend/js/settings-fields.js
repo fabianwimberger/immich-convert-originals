@@ -276,3 +276,24 @@ function readVideoCodecCheckboxes(root, idPrefix) {
     .map(([value]) => value)
     .join(",");
 }
+
+/** Mirrors the backend's URL comparison: trailing slashes, host case and
+ * default ports do not make a different API base. */
+function normalizeApiBase(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return raw.replace(/\/+$/, "");
+    }
+    const path = url.pathname.replace(/\/+$/, "");
+    return `${url.protocol}//${url.host.toLowerCase()}${path}${url.search}`;
+  } catch (_) {
+    return raw.replace(/\/+$/, "");
+  }
+}
+
+function apiBaseChanged(current, saved) {
+  return normalizeApiBase(current) !== normalizeApiBase(saved);
+}
