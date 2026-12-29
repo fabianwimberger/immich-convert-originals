@@ -11,7 +11,7 @@ Everything behavioral — Immich connection, encoding defaults, filters, output 
 | Connection | Immich API base URL and API key, and optional insecure TLS for a trusted self-signed certificate |
 | What to convert | Asset types, archived/deleted inclusion, source image formats and video codecs |
 | Images | Target image format and quality/distance; **Advanced image settings** holds retry values, JXL effort, and extra cjxl/ImageMagick arguments |
-| Videos | Target video codec, CRF, dimension, audio bitrate; **Advanced video settings** holds presets, retry values, live photo video conversion, and extra ffmpeg arguments |
+| Videos | Target video codec, CRF, dimension, audio bitrate, and the top-level **Convert live photo videos** checkbox (on by default, lossy); **Advanced video settings** holds presets, retry values, and extra ffmpeg arguments |
 | Output & safety | Upload vs local output, local output directory, keep-originals, external library assets, larger-output retry behavior, and concurrency |
 
 The only environment variables the app reads are infrastructure that has to exist before the database is reachable, and none of them need to be set for a normal install:
