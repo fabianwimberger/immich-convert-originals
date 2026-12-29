@@ -16,3 +16,5 @@ coverage.xml
 build/
 dist/
 backend/tests/.test-data/
+/site/
+/.cache/
