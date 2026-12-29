@@ -1,6 +1,7 @@
 """Database configuration and session management."""
 
 import logging
+import os
 from collections.abc import AsyncGenerator
 
 from sqlalchemy import event, text
@@ -102,3 +103,10 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await _sync_settings_columns(conn)
+    for suffix in ("", "-wal", "-shm"):
+        db_path = f"{settings.DATABASE_PATH}{suffix}"
+        if os.path.exists(db_path):
+            try:
+                os.chmod(db_path, 0o600)
+            except OSError as e:
+                logger.warning("Could not restrict permissions on %s: %s", db_path, e)

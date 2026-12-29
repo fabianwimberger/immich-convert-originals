@@ -27,6 +27,8 @@ from sqlalchemy import select, update
 from app.database import AsyncSessionLocal
 from app.models.asset_outcome import FINAL_STATUSES, AssetOutcome
 from app.models.run import Run
+from app.models.settings import SETTINGS_ROW_ID, Settings
+from app.security import REDACTED_API_KEY, normalize_immich_api_base
 from app.services.immich_client import Asset, ImmichClient
 from app.services.transcode import (
     has_motion_photo_tags,
@@ -890,6 +892,27 @@ async def _run_one_asset(
                 )
 
 
+async def _resolve_api_key(cfg: dict[str, Any]) -> str:
+    """New snapshots store only a placeholder; old snapshots may still carry
+    the key for backward compatibility. When resolving from Settings, only
+    use the key if Settings still points at the same server as the run."""
+    snapshot_key = cfg.get("immich_api_key") or ""
+    if snapshot_key and snapshot_key != REDACTED_API_KEY:
+        return snapshot_key
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(Settings).where(Settings.id == SETTINGS_ROW_ID)
+        )
+        row = result.scalar_one_or_none()
+    if row is None or not row.immich_api_key:
+        return ""
+    if normalize_immich_api_base(row.immich_api_base) != normalize_immich_api_base(
+        cfg.get("immich_api_base") or ""
+    ):
+        return ""
+    return row.immich_api_key
+
+
 async def execute_run(run_id: int) -> None:
     """Main entry point, called by run_queue's worker."""
     async with AsyncSessionLocal() as db:
@@ -907,9 +930,10 @@ async def execute_run(run_id: int) -> None:
     api_base = cfg["immich_api_base"]
     if not api_base.endswith("/"):
         api_base += "/"
+    api_key = await _resolve_api_key(cfg)
     client = ImmichClient(
         api_base=api_base,
-        api_key=cfg["immich_api_key"],
+        api_key=api_key,
         verify_ssl=not cfg.get("immich_allow_insecure_ssl", False),
     )
 
@@ -928,6 +952,11 @@ async def execute_run(run_id: int) -> None:
 
     error_message = None
     try:
+        if not api_key:
+            raise RuntimeError(
+                "Immich API key is no longer configured for this run's server "
+                "-- re-enter it on the Settings page"
+            )
         assets = await _resolve_assets(client, cfg)
 
         async with AsyncSessionLocal() as db:

@@ -12,6 +12,7 @@ from datetime import datetime
 from app.database import AsyncSessionLocal
 from app.models.asset_outcome import AssetOutcome
 from app.models.run import Run
+from app.security import REDACTED_API_KEY
 
 
 async def _configure_connection(client):
@@ -48,7 +49,9 @@ class TestCreateRun:
             run = result.scalar_one()
             cfg = json.loads(run.config_snapshot)
             assert cfg["immich_api_base"] == "https://immich.example.com/api/"
-            assert cfg["immich_api_key"] == "key"
+            assert cfg["immich_api_key"] == REDACTED_API_KEY
+            assert "key" not in cfg["immich_api_key"]
+            assert '"immich_api_key": "key"' not in run.config_snapshot
             assert cfg["video_crf"] == 30
             # Unset override falls back to the saved Settings default.
             assert cfg["video_preset"] == 4
@@ -400,6 +403,44 @@ class TestRetryFailed:
         resp = await client.post(f"/api/runs/{run_id}/retry-failed")
         assert resp.status_code == 400
 
+    async def test_legacy_snapshot_secret_is_scrubbed_in_new_run(self, client):
+        await _configure_connection(client)
+        created = await client.post(
+            "/api/runs", json={"asset_types": "IMAGE", "video_crf": 33}
+        )
+        run_id = created.json()["id"]
+
+        async with AsyncSessionLocal() as db:
+            db.add(
+                AssetOutcome(
+                    run_id=run_id,
+                    asset_id="a2",
+                    filename="b.jpg",
+                    status="failed_upload",
+                    error="boom",
+                )
+            )
+            source = await db.get(Run, run_id)
+            cfg = json.loads(source.config_snapshot)
+            cfg["immich_api_key"] = "legacy-secret"
+            source.config_snapshot = json.dumps(cfg)
+            await db.commit()
+
+        resp = await client.post(f"/api/runs/{run_id}/retry-failed")
+        assert resp.status_code == 200
+        new_run_id = resp.json()["id"]
+
+        async with AsyncSessionLocal() as db:
+            new_run = await db.get(Run, new_run_id)
+            old_run = await db.get(Run, run_id)
+            new_cfg = json.loads(new_run.config_snapshot)
+            assert new_cfg["immich_api_key"] == REDACTED_API_KEY
+            assert "legacy-secret" not in new_run.config_snapshot
+            # Existing snapshot rows are left untouched.
+            assert (
+                json.loads(old_run.config_snapshot)["immich_api_key"] == "legacy-secret"
+            )
+
     async def test_missing_run_404(self, client):
         resp = await client.post("/api/runs/999999/retry-failed")
         assert resp.status_code == 404
@@ -468,8 +509,8 @@ class TestApplyPreview:
             assert set(cfg["asset_ids"]) == {"a1", "a4"}
             assert cfg["dry_run"] is False
             assert cfg["video_crf"] == 33  # carried over from the dry run
-            # The connection secret stays in the snapshot, never the API response.
-            assert cfg["immich_api_key"] == "key"
+            # The connection secret is never in the new snapshot or the response.
+            assert cfg["immich_api_key"] == REDACTED_API_KEY
             assert "immich_api_key" not in resp.text
             assert "immich_api_base" not in resp.text
 

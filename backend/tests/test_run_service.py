@@ -11,6 +11,8 @@ from sqlalchemy import delete, select
 from app.database import AsyncSessionLocal, init_db
 from app.models.asset_outcome import AssetOutcome
 from app.models.run import Run
+from app.models.settings import SETTINGS_ROW_ID, Settings
+from app.security import REDACTED_API_KEY
 from app.services import run_service
 from app.services.immich_client import Asset
 from app.services.transcode import TranscodeResult
@@ -1943,3 +1945,77 @@ class TestExecuteRun:
         assert refreshed.status == "cancelled"
         assert refreshed.processed_count == 1
         assert {o.asset_id for o in outcomes} == {"cancel-a1"}
+
+
+@pytest.mark.asyncio
+class TestCredentialResolution:
+    async def _set_settings(self, base: str, key: str) -> None:
+        await init_db()
+        async with AsyncSessionLocal() as db:
+            row = await db.get(Settings, SETTINGS_ROW_ID)
+            if row is None:
+                row = Settings(id=SETTINGS_ROW_ID)
+                db.add(row)
+            row.immich_api_base = base
+            row.immich_api_key = key
+            await db.commit()
+
+    async def test_placeholder_reads_key_from_settings(self):
+        await self._set_settings("https://immich.example.com/api/", "fresh-key")
+        assert (
+            await run_service._resolve_api_key(
+                {
+                    "immich_api_base": "https://immich.example.com/api/",
+                    "immich_api_key": REDACTED_API_KEY,
+                }
+            )
+            == "fresh-key"
+        )
+
+    async def test_placeholder_not_reused_after_server_changes(self):
+        await self._set_settings("https://new.example.com/api/", "new-key")
+        assert (
+            await run_service._resolve_api_key(
+                {
+                    "immich_api_base": "https://old.example.com/api/",
+                    "immich_api_key": REDACTED_API_KEY,
+                }
+            )
+            == ""
+        )
+
+    async def test_legacy_snapshot_key_is_still_used(self):
+        await self._set_settings("https://new.example.com/api/", "new-key")
+        assert (
+            await run_service._resolve_api_key(
+                {
+                    "immich_api_base": "https://old.example.com/api/",
+                    "immich_api_key": "legacy-key",
+                }
+            )
+            == "legacy-key"
+        )
+
+    async def test_run_with_unresolvable_key_fails_cleanly(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TEMP_DIR", str(tmp_path))
+        await self._set_settings("https://new.example.com/api/", "new-key")
+        await init_db()
+        cfg = {
+            **BASE_CFG,
+            "immich_api_base": "https://old.example.com/api/",
+            "immich_api_key": REDACTED_API_KEY,
+        }
+        async with AsyncSessionLocal() as db:
+            run = Run(status="queued", config_snapshot=json.dumps(cfg))
+            db.add(run)
+            await db.commit()
+            await db.refresh(run)
+            run_id = run.id
+
+        await run_service.execute_run(run_id)
+
+        async with AsyncSessionLocal() as db:
+            refreshed = await db.get(Run, run_id)
+        assert refreshed.status == "failed"
+        assert refreshed.error_message is not None
+        assert "API key" in refreshed.error_message

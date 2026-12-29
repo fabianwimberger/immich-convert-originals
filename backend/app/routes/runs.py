@@ -23,6 +23,7 @@ from app.models.schemas import (
     RunResponse,
 )
 from app.routes.settings import get_settings_row
+from app.security import REDACTED_API_KEY
 from app.services import run_service
 from app.services.run_queue import run_queue
 
@@ -59,7 +60,9 @@ async def _build_config_snapshot(data: RunCreate, db: AsyncSession) -> dict[str,
 
     return {
         "immich_api_base": settings.immich_api_base,
-        "immich_api_key": settings.immich_api_key,
+        # The real key stays in Settings and is resolved when the run executes;
+        # run history must not retain the credential.
+        "immich_api_key": REDACTED_API_KEY,
         "immich_allow_insecure_ssl": settings.immich_allow_insecure_ssl,
         "asset_ids": data.asset_ids,
         "asset_types": _pick(data.asset_types, settings.asset_types),
@@ -247,6 +250,7 @@ async def retry_failed(run_id: int, db: AsyncSession = Depends(get_db)):
 
     cfg = json.loads(source_run.config_snapshot)
     cfg["asset_ids"] = failed_ids
+    cfg["immich_api_key"] = REDACTED_API_KEY
 
     run = Run(status="queued", config_snapshot=json.dumps(cfg), dry_run=cfg["dry_run"])
     db.add(run)
@@ -300,6 +304,7 @@ async def apply_preview(run_id: int, db: AsyncSession = Depends(get_db)):
         )
     cfg["dry_run"] = False
     cfg["asset_ids"] = preview_ids
+    cfg["immich_api_key"] = REDACTED_API_KEY
 
     run = Run(status="queued", config_snapshot=json.dumps(cfg), dry_run=False)
     db.add(run)
