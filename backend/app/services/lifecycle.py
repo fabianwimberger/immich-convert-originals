@@ -64,11 +64,20 @@ async def scrub_legacy_run_keys() -> None:
     # Rewriting rows leaves the old plaintext in SQLite free pages (and WAL
     # frames) until the file is rebuilt. VACUUM must run outside a transaction,
     # so use a dedicated AUTOCOMMIT connection; the checkpoint then truncates
-    # the WAL so the old bytes are gone from every database file.
-    async with engine.connect() as conn:
-        await conn.execution_options(isolation_level="AUTOCOMMIT")
-        await conn.execute(text("VACUUM"))
-        await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+    # the WAL so the old bytes are gone from every database file. The scrub
+    # above is already committed, so a busy/locked database here must not
+    # prevent startup; old bytes stay behind until a later vacuum.
+    try:
+        async with engine.connect() as conn:
+            await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await conn.execute(text("VACUUM"))
+            await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+    except Exception:
+        logger.warning(
+            "Legacy API keys were scrubbed, but VACUUM/checkpoint failed; "
+            "old bytes may remain in SQLite free pages or WAL frames",
+            exc_info=True,
+        )
 
 
 async def reconcile_interrupted_runs() -> None:

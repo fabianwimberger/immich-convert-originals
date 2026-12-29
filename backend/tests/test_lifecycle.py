@@ -1,6 +1,7 @@
 """Tests for startup reconciliation of interrupted runs."""
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from app.config import settings
 from app.database import AsyncSessionLocal, init_db
 from app.models.run import Run
 from app.security import REDACTED_API_KEY
+from app.services import lifecycle
 from app.services.lifecycle import reconcile_interrupted_runs, scrub_legacy_run_keys
 
 
@@ -155,3 +157,50 @@ class TestScrubLegacyRunKeys:
             path = Path(f"{settings.DATABASE_PATH}{suffix}")
             if path.exists():
                 assert needle not in path.read_bytes(), path
+
+    async def test_vacuum_failure_logs_warning_and_keeps_scrub(
+        self, monkeypatch, caplog
+    ):
+        await init_db()
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Run))
+            await db.commit()
+            legacy = Run(
+                status="completed",
+                config_snapshot=json.dumps({"immich_api_key": "vacuum-test-secret"}),
+            )
+            db.add(legacy)
+            await db.commit()
+            run_id = legacy.id
+
+        class FailingConnection:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def execution_options(self, **kwargs):
+                return self
+
+            async def execute(self, statement):
+                raise RuntimeError("database is locked")
+
+        class FailingEngine:
+            def connect(self):
+                return FailingConnection()
+
+        monkeypatch.setattr(lifecycle, "engine", FailingEngine())
+
+        with caplog.at_level(logging.WARNING, logger="app.services.lifecycle"):
+            await scrub_legacy_run_keys()
+
+        async with AsyncSessionLocal() as db:
+            run = await db.get(Run, run_id)
+            assert json.loads(run.config_snapshot)["immich_api_key"] == (
+                REDACTED_API_KEY
+            )
+        assert any(
+            record.levelno == logging.WARNING and "VACUUM" in record.getMessage()
+            for record in caplog.records
+        )
