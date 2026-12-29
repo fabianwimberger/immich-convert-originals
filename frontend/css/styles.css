@@ -676,14 +676,25 @@ body {
 .settings {
   display: grid;
   gap: var(--s-4);
-  max-width: 40rem;
+  max-width: 68rem;
+  min-width: 0;
+}
+
+.settings-tabs {
   min-width: 0;
 }
 
 .settings-tabs .seg {
-  display: inline-flex;
-  flex-wrap: wrap;
+  display: flex;
+  flex-wrap: nowrap;
   max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.settings-tabs .seg button {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .settings-form {
@@ -699,7 +710,7 @@ body {
 .settings-savebar {
   position: sticky;
   top: 0;
-  z-index: 3;
+  z-index: 4;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -715,13 +726,38 @@ body {
   min-width: 0;
 }
 
+.settings .form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--s-4) var(--s-6);
+  align-items: start;
+}
+
+.settings .form > * {
+  min-width: 0;
+}
+
+.settings-stack {
+  display: grid;
+  gap: var(--s-4);
+  align-content: start;
+}
+
+.settings-span {
+  grid-column: 1 / -1;
+}
+
+.settings .actions {
+  margin-top: 0;
+}
+
 .settings .status:empty {
   display: none;
 }
 
 .settings .input,
 .settings .select {
-  max-width: 26rem;
+  max-width: 100%;
 }
 
 .settings .input[type="number"] {
@@ -734,7 +770,7 @@ body {
   align-items: baseline;
   justify-content: space-between;
   gap: var(--s-1) var(--s-3);
-  max-width: 26rem;
+  width: 100%;
 }
 
 .field__default {
@@ -744,16 +780,26 @@ body {
 }
 
 .field__error {
-  max-width: 30rem;
+  max-width: none;
   font-size: var(--fs-14);
   font-weight: 550;
   color: var(--fail);
 }
 
 .field__notice {
-  max-width: 34rem;
+  max-width: none;
   font-size: var(--fs-14);
   color: var(--warn);
+}
+
+.field__example {
+  color: var(--ink-faint);
+}
+
+.settings .field__hint,
+.settings .field__notice,
+.settings .field__error {
+  max-width: 46rem;
 }
 
 .input[aria-invalid="true"],
@@ -766,33 +812,51 @@ body {
   grid-template-columns: minmax(0, 1fr) 5.5rem;
   gap: var(--s-3);
   align-items: center;
-  max-width: 26rem;
+  max-width: none;
 }
 
 .settings .setting-range .input {
   max-width: none;
 }
 
-.settings .field > .check {
-  flex-wrap: wrap;
-  width: 100%;
-  max-width: 36rem;
+.settings .check {
+  min-height: 0;
   align-items: flex-start;
+  padding-block: 0.1rem;
+  line-height: 1.45;
 }
 
-.settings .field > .check input {
+.settings .check input {
   margin-top: 0.15rem;
 }
 
-.settings .field > .check .field__default {
+.settings .checkbox-group .check {
+  min-height: 2rem;
+  align-items: center;
+  padding-block: 0;
+}
+
+.settings .checkbox-group .check input {
+  margin-top: 0;
+}
+
+.settings .field > .check {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: none;
+  align-items: flex-start;
+  gap: var(--s-1) var(--s-2);
+}
+
+.settings .field > .check .field__default,
+.fieldset__actions .field__default {
   margin-left: auto;
   padding-left: var(--s-3);
   text-align: right;
 }
 
 .fieldset {
-  display: grid;
-  gap: var(--s-2);
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -801,28 +865,35 @@ body {
 
 .fieldset > legend {
   padding: 0;
+  margin-bottom: var(--s-3);
+}
+
+.fieldset__body {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
 }
 
 .fieldset__actions {
+  width: 100%;
   gap: var(--s-1) var(--s-2);
-}
-
-.fieldset__actions .field__default {
-  margin-left: auto;
 }
 
 .checkbox-group {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-2) var(--s-4);
+  gap: var(--s-1) var(--s-4);
 }
 
 .check-list {
   display: grid;
-  gap: var(--s-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--s-4) var(--s-6);
+  align-items: start;
 }
 
 .settings-advanced {
+  grid-column: 1 / -1;
   padding: var(--s-3) var(--s-4);
   background: var(--sunk);
   border: 1px solid var(--line);
@@ -844,18 +915,18 @@ body {
 }
 
 .settings-advanced .form {
-  gap: var(--s-4);
+  gap: var(--s-4) var(--s-6);
 }
 
-.settings-advanced__note {
-  max-width: 34rem;
-  font-size: var(--fs-14);
-  color: var(--ink-muted);
+.settings-advanced .format-advanced-fields:not([hidden]),
+.settings-advanced .codec-advanced-fields:not([hidden]) {
+  display: contents;
 }
 
 .settings .field,
 .settings fieldset {
   scroll-margin-top: 5rem;
+  scroll-margin-bottom: var(--s-4);
 }
 
 /* ---------- Phones ---------- */
@@ -970,18 +1041,7 @@ body {
   }
 
   .settings-tabs .seg button {
-    flex: 0 1 auto;
-  }
-
-  .settings .input,
-  .settings .select,
-  .settings .field__labelrow,
-  .setting-range {
-    max-width: none;
-  }
-
-  .settings .input[type="number"] {
-    max-width: 7.5rem;
+    flex: 0 0 auto;
   }
 
   .settings-savebar {
