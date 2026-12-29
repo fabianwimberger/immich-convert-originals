@@ -29,6 +29,7 @@ class FakeClient:
     search_pages: dict[str, list[list[Asset]]] = field(default_factory=dict)
     search_kwargs: list[dict[str, Any]] = field(default_factory=list)
     album_assets: list[Asset] = field(default_factory=list)
+    album_kwargs: list[dict[str, Any]] = field(default_factory=list)
     by_id: dict[str, Asset] = field(default_factory=dict)
     download_calls: int = 0
     upload_calls: int = 0
@@ -80,7 +81,8 @@ class FakeClient:
         self.search_kwargs.append({"asset_type": asset_type, **kwargs})
         return [a for page in self.search_pages.get(asset_type, []) for a in page]
 
-    def get_album_assets(self, album_id: str):
+    def get_album_assets(self, album_id: str, **kwargs: Any):
+        self.album_kwargs.append({"album_id": album_id, **kwargs})
         return self.album_assets
 
 
@@ -1778,10 +1780,50 @@ class TestResolveAssets:
             "asset_types": "IMAGE",
             "album_id": "album-1",
             "taken_after": "2023-03-01T00:00:00Z",
+            "original_filename": "IMG",
+            "include_archived": True,
+            "include_deleted": False,
             "skip_done_filter": True,
         }
         result = await run_service._resolve_assets(client, cfg)
         assert [a.id for a in result] == ["a2"]
+        assert client.album_kwargs == [
+            {
+                "album_id": "album-1",
+                "asset_type": "IMAGE",
+                "with_archived": True,
+                "with_deleted": False,
+                "original_filename": "IMG",
+                "taken_after": "2023-03-01T00:00:00Z",
+                "taken_before": None,
+            }
+        ]
+
+    async def test_album_based_defaults_exclude_archived_and_deleted(self):
+        a1 = _make_asset("a1")
+        video = _make_asset("v1", asset_type="VIDEO", file_name="c.mp4")
+        client = FakeClient(album_assets=[a1, video])
+        cfg = {
+            **BASE_CFG,
+            "asset_ids": None,
+            "asset_types": "IMAGE,VIDEO",
+            "album_id": "album-1",
+            "skip_done_filter": True,
+        }
+        result = await run_service._resolve_assets(client, cfg)
+        assert [a.id for a in result] == ["a1", "v1"]
+        assert client.album_kwargs == [
+            {
+                "album_id": "album-1",
+                "asset_type": atype,
+                "with_archived": False,
+                "with_deleted": False,
+                "original_filename": None,
+                "taken_after": None,
+                "taken_before": None,
+            }
+            for atype in ("IMAGE", "VIDEO")
+        ]
 
     async def test_skips_assets_with_final_status(self):
         await init_db()

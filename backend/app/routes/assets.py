@@ -228,7 +228,16 @@ async def list_assets(
 ):
     try:
         if album_id:
-            all_assets = await asyncio.to_thread(client.get_album_assets, album_id)
+            all_assets = await asyncio.to_thread(
+                client.get_album_assets,
+                album_id,
+                asset_type=asset_type,
+                with_archived=include_archived,
+                with_deleted=include_deleted,
+                original_filename=original_filename,
+                taken_after=taken_after,
+                taken_before=taken_before,
+            )
             filtered = [a for a in all_assets if a.type == asset_type]
             if taken_after:
                 filtered = [a for a in filtered if a.file_created_at >= taken_after]

@@ -731,11 +731,21 @@ async def _resolve_assets(client: ImmichClient, cfg: dict[str, Any]) -> list[Ass
             and (cfg.get("include_deleted") or not a.is_trashed)
         ]
 
-    assets = []
+    assets: list[Asset] = []
     if cfg.get("album_id"):
-        album_assets = await asyncio.to_thread(client.get_album_assets, cfg["album_id"])
         asset_types = cfg["asset_types"].split(",")
-        assets = [a for a in album_assets if a.type in asset_types]
+        for atype in asset_types:
+            album_assets = await asyncio.to_thread(
+                client.get_album_assets,
+                cfg["album_id"],
+                asset_type=atype,
+                with_archived=cfg.get("include_archived", False),
+                with_deleted=cfg.get("include_deleted", False),
+                original_filename=cfg.get("original_filename"),
+                taken_after=cfg.get("taken_after"),
+                taken_before=cfg.get("taken_before"),
+            )
+            assets.extend(a for a in album_assets if a.type == atype)
         if cfg.get("taken_after"):
             assets = [a for a in assets if a.file_created_at >= cfg["taken_after"]]
         if cfg.get("taken_before"):

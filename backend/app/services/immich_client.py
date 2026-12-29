@@ -845,13 +845,31 @@ class ImmichClient:
             )
         return albums
 
-    def get_album_assets(self, album_id: str) -> list[Asset]:
-        """Get all assets from a specific album, including trashed ones.
+    def get_album_assets(
+        self,
+        album_id: str,
+        asset_type: str | None = None,
+        with_archived: bool = False,
+        with_deleted: bool = False,
+        original_filename: str | None = None,
+        taken_after: str | None = None,
+        taken_before: str | None = None,
+    ) -> list[Asset]:
+        """Get assets from a specific album, honoring the same filters as
+        library searches.
 
         Immich no longer returns an `assets` array from GET /albums/{id};
         the album's assets must be fetched via search instead.
         """
         return self._search_all(
-            _search_filter(album_id=album_id, with_archived=True, with_deleted=True),
+            _search_filter(
+                asset_type=asset_type,
+                album_id=album_id,
+                with_archived=with_archived,
+                with_deleted=with_deleted,
+                original_filename=original_filename,
+                taken_after=taken_after,
+                taken_before=taken_before,
+            ),
             "Failed to get album",
         )
