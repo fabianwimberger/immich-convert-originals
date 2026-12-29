@@ -67,6 +67,7 @@ class TestSslVerification:
 
     def test_api_requests_can_skip_certificate_verification(self, client):
         client._verify_ssl = False
+        assert client.verify_ssl is False
         response = requests.Response()
         response.status_code = 200
         with patch.object(

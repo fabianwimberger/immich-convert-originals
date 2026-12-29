@@ -195,6 +195,10 @@ class ImmichClient:
             logger.warning("TLS certificate verification disabled for %s", api_base)
         self._current_user_id: str | None = None
 
+    @property
+    def verify_ssl(self) -> bool:
+        return self._verify_ssl
+
     @classmethod
     def _shared_session(cls) -> requests.Session:
         with cls._session_lock:

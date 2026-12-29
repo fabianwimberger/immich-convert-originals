@@ -502,6 +502,37 @@ class TestThumbnail:
         )
 
     @responses.activate
+    async def test_cache_is_scoped_to_the_configured_api_key(self, client):
+        await _configure_connection(client)
+        responses.add(
+            responses.GET,
+            "https://immich.example.com/api/assets/a1/thumbnail",
+            body=b"old-account",
+            content_type="image/jpeg",
+        )
+        responses.add(
+            responses.GET,
+            "https://immich.example.com/api/assets/a1/thumbnail",
+            body=b"new-account",
+            content_type="image/png",
+        )
+        first = await client.get("/api/assets/a1/thumbnail")
+        assert first.content == b"old-account"
+
+        await client.put(
+            "/api/settings",
+            json={
+                "immich_api_base": "https://immich.example.com/api/",
+                "immich_api_key": "other-key",
+            },
+        )
+        second = await client.get("/api/assets/a1/thumbnail")
+        assert second.content == b"new-account"
+        assert second.headers["content-type"] == "image/png"
+        assert len(responses.calls) == 2
+        assert len(assets_route._thumbnail_cache) == 2
+
+    @responses.activate
     async def test_upstream_failure_returns_502(self, client):
         await _configure_connection(client)
         responses.add(

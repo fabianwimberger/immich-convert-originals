@@ -44,10 +44,11 @@ def _to_item(asset: Asset) -> AssetItem:
 
 # Thumbnails are stable per asset id and tiny (~4 KB): keep recent ones in
 # memory so paging back or re-browsing never re-hits Immich. The cache key
-# includes the server origin and TLS mode so changing settings never serves a
-# thumbnail from another Immich server.
+# includes the server origin, TLS mode and API key so changing settings never
+# serves a thumbnail from another Immich server or account.
+_ThumbnailKey = tuple[str, str, bool, str]
 _THUMBNAIL_CACHE_SIZE = 5000
-_thumbnail_cache: OrderedDict[tuple[str, bool, str], tuple[bytes, str]] = OrderedDict()
+_thumbnail_cache: OrderedDict[_ThumbnailKey, tuple[bytes, str]] = OrderedDict()
 _thumbnail_cache_lock = Lock()
 
 _SAFE_IMAGE_CONTENT_TYPES = frozenset(
@@ -66,8 +67,17 @@ _SAFE_IMAGE_CONTENT_TYPES = frozenset(
 )
 
 
-def _thumbnail_cache_key(client: ImmichClient, asset_id: str) -> tuple[str, bool, str]:
-    return (client.api_base, client._verify_ssl, asset_id)
+def _api_key_hash(api_key: str) -> str:
+    return hashlib.sha256(api_key.encode()).hexdigest()
+
+
+def _thumbnail_cache_key(client: ImmichClient, asset_id: str) -> _ThumbnailKey:
+    return (
+        client.api_base,
+        _api_key_hash(client.api_key),
+        client.verify_ssl,
+        asset_id,
+    )
 
 
 def _safe_image_content_type(content_type: str | None) -> str:
@@ -77,7 +87,7 @@ def _safe_image_content_type(content_type: str | None) -> str:
     return "application/octet-stream"
 
 
-def _cached_thumbnail(key: tuple[str, bool, str]) -> tuple[bytes, str] | None:
+def _cached_thumbnail(key: _ThumbnailKey) -> tuple[bytes, str] | None:
     with _thumbnail_cache_lock:
         entry = _thumbnail_cache.get(key)
         if entry is not None:
@@ -85,9 +95,7 @@ def _cached_thumbnail(key: tuple[str, bool, str]) -> tuple[bytes, str] | None:
         return entry
 
 
-def _store_thumbnail(
-    key: tuple[str, bool, str], content: bytes, content_type: str
-) -> None:
+def _store_thumbnail(key: _ThumbnailKey, content: bytes, content_type: str) -> None:
     with _thumbnail_cache_lock:
         _thumbnail_cache[key] = (content, content_type)
         _thumbnail_cache.move_to_end(key)
@@ -241,8 +249,12 @@ async def list_assets(
             # Cursors are positions in one account's library: keep them per
             # server and API key, so switching accounts never reuses another
             # account's page boundaries.
-            account = hashlib.sha256(client.api_key.encode()).hexdigest()
-            query_key = (client.api_base, account, size, *sorted(filters.items()))
+            query_key = (
+                client.api_base,
+                _api_key_hash(client.api_key),
+                size,
+                *sorted(filters.items()),
+            )
             page_assets, has_more = await asyncio.to_thread(
                 _search_page, client, query_key, page, size, filters
             )
@@ -285,6 +297,6 @@ async def get_thumbnail(
         media_type=safe_content_type,
         # Private because the proxy serves the configured user's library, but
         # cacheable for a day so the browser prefetcher actually warms it.
-        # Cache keys include server origin, TLS mode and asset UUID.
+        # Cache keys include server origin, TLS mode, API key and asset UUID.
         headers={"Cache-Control": "private, max-age=86400"},
     )
