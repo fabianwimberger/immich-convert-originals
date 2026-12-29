@@ -328,6 +328,55 @@ class ReleaseCheckTest(unittest.TestCase):
             refs = release_check.dockerfile_image_refs()
         self.assertEqual(refs, [self.python_ref, self.uv_ref, "nginx:1.31-alpine"])
 
+    def test_updates_each_dockerfile_only_for_its_own_pins(self):
+        nginx_ref = "nginx:1.31-alpine"
+        nginx_digest = "sha256:" + "c" * 64
+        self.dockerfiles[1].write_text(
+            f"FROM {self.python_ref}@sha256:{'4' * 64} AS builder\n"
+            f"COPY --from={self.uv_ref}@sha256:{'5' * 64} /uv /bin/uv\n"
+            f"COPY --from={nginx_ref}@sha256:{'6' * 64} /etc/nginx /etc/nginx\n"
+            f"FROM {self.python_ref}@sha256:{'4' * 64}\n"
+        )
+        digests = {
+            self.python_ref: self.python_digest,
+            self.uv_ref: self.uv_digest,
+            nginx_ref: nginx_digest,
+        }
+        with patch.object(release_check, "ROOT", self.root):
+            release_check.update_dockerfile_pins(digests)
+        root_dockerfile = self.dockerfiles[0].read_text()
+        self.assertIn(f"FROM {self.python_ref}@{self.python_digest}", root_dockerfile)
+        self.assertIn(f"COPY --from={self.uv_ref}@{self.uv_digest}", root_dockerfile)
+        self.assertNotIn(nginx_ref, root_dockerfile)
+        runner_dockerfile = self.dockerfiles[1].read_text()
+        self.assertIn(nginx_ref + "@" + nginx_digest, runner_dockerfile)
+        self.assertIn(f"COPY --from={self.uv_ref}@{self.uv_digest}", runner_dockerfile)
+        self.assertNotIn("6" * 64, runner_dockerfile)
+
+        destination = self.root / "Dockerfile.fresh"
+        with patch.object(release_check, "ROOT", self.root):
+            release_check.write_dockerfile_fresh(digests.items(), destination)
+        fresh = destination.read_text()
+        self.assertIn(f"FROM {self.python_ref}@{self.python_digest}", fresh)
+        self.assertIn(f"COPY --from={self.uv_ref}@{self.uv_digest}", fresh)
+        self.assertNotIn(nginx_ref, fresh)
+
+    def test_rejects_missing_digest_for_pinned_image(self):
+        nginx_ref = "nginx:1.31-alpine"
+        self.dockerfiles[1].write_text(
+            f"FROM {self.python_ref}@sha256:{'4' * 64} AS builder\n"
+            f"COPY --from={self.uv_ref}@sha256:{'5' * 64} /uv /bin/uv\n"
+            f"COPY --from={nginx_ref}@sha256:{'6' * 64} /etc/nginx /etc/nginx\n"
+            f"FROM {self.python_ref}@sha256:{'4' * 64}\n"
+        )
+        with patch.object(release_check, "ROOT", self.root):
+            with self.assertRaisesRegex(ValueError, nginx_ref):
+                release_check.update_dockerfile_pins(
+                    {self.python_ref: self.python_digest, self.uv_ref: self.uv_digest}
+                )
+        self.assertNotIn(self.python_digest, self.dockerfiles[0].read_text())
+        self.assertNotIn(self.python_digest, self.dockerfiles[1].read_text())
+
     def test_workflow_does_not_hardcode_base_image_tags(self):
         workflow = (
             release_check.ROOT / ".github" / "workflows" / "release-check.yml"
