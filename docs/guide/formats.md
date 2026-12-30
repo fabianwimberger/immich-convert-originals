@@ -2,7 +2,7 @@
 icon: lucide/image
 ---
 
-# Image formats
+# Image Formats
 
 The target format decides whether pixels stay untouched and how easily a converted original opens outside Immich.
 
