@@ -1,0 +1,91 @@
+/* Shared by all documentation sites. Project colours live in project.css. */
+@font-face {
+  font-family: "FW Grotesk";
+  src: url("../fonts/fw-grotesk.woff2") format("woff2");
+  font-weight: 400 700;
+  font-stretch: 100% 118%;
+  font-display: swap;
+}
+
+:root {
+  --md-text-font: "FW Grotesk";
+  --md-code-font: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo;
+}
+
+[data-md-color-scheme="default"] {
+  --kf: var(--kf-strong);
+  --kf-on: #fff;
+  --md-default-bg-color: #f5f6f4;
+  --md-default-fg-color: #121513;
+  --md-default-fg-color--light: #4e554f;
+  --md-default-fg-color--lighter: #a9afa8;
+  --md-default-fg-color--lightest: #e0e3df;
+  --md-code-bg-color: #eceeeb;
+  --surface: #fff;
+  --line: #e0e3df;
+}
+
+[data-md-color-scheme="slate"] {
+  --kf: var(--kf-bright);
+  --kf-on: #121513;
+  --md-default-bg-color: #121513;
+  --md-default-fg-color: #eceeeb;
+  --md-default-fg-color--light: #a9afa8;
+  --md-default-fg-color--lighter: #676e68;
+  --md-default-fg-color--lightest: #262b27;
+  --md-code-bg-color: #1a1e1b;
+  --surface: #1a1e1b;
+  --line: #262b27;
+}
+
+[data-md-color-scheme] {
+  --md-primary-fg-color: var(--kf);
+  --md-accent-fg-color: var(--kf);
+  --md-typeset-a-color: var(--kf);
+}
+
+/* Diagrams */
+[data-md-color-scheme] {
+  --md-mermaid-font-family: "FW Grotesk", sans-serif;
+  --md-mermaid-edge-color: var(--md-default-fg-color--light);
+  --md-mermaid-label-bg-color: var(--md-default-bg-color);
+  --md-mermaid-label-fg-color: var(--md-default-fg-color);
+  --md-mermaid-node-bg-color: var(--surface);
+  --md-mermaid-node-fg-color: var(--kf);
+  --md-mermaid-sequence-actor-bg-color: var(--surface);
+  --md-mermaid-sequence-actor-border-color: var(--kf);
+  --md-mermaid-sequence-actor-fg-color: var(--md-default-fg-color);
+  --md-mermaid-sequence-actorman-line-color: var(--md-default-fg-color);
+  --md-mermaid-sequence-loop-border-color: var(--md-default-fg-color--lighter);
+  --md-mermaid-sequence-label-bg-color: var(--surface);
+}
+
+/* Headings and buttons */
+.md-typeset h1 { font-weight: 650; font-stretch: 112%; letter-spacing: -.01em; color: var(--md-default-fg-color); }
+.md-typeset h2, .md-typeset h3 { font-weight: 650; letter-spacing: 0; }
+.md-typeset .md-button { border: 1px solid var(--md-default-fg-color--lighter); border-radius: 4px; color: var(--md-default-fg-color); font-weight: 600; }
+.md-typeset .md-button--primary, .md-typeset .md-button:is(:hover, :focus) { background: var(--kf); border-color: var(--kf); color: var(--kf-on); }
+
+/* Landing page */
+.hero { display: grid; gap: 1.5rem; margin: .5rem 0 2rem; align-items: center; }
+.hero__text > p { font-size: .95rem; color: var(--md-default-fg-color--light); }
+.md-typeset .hero h1 { font-size: 1.9rem; line-height: 1.12; margin: 0 0 .8rem; text-wrap: balance; }
+.md-typeset .hero__media video { max-width: none; }
+.hero__media video, .hero__media img { display: block; width: 100%; border: 1px solid var(--line); border-radius: 8px; }
+@media (min-width: 60em) { .hero { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
+
+/* Pictures */
+.md-typeset video { width: 100%; max-width: 40rem; height: auto; border: 1px solid var(--line); border-radius: 8px; }
+.md-typeset :is(.tabbed-block, figure) img { border: 1px solid var(--line); border-radius: 8px; }
+.md-typeset img.phone { max-height: 32rem; width: auto; }
+.md-typeset .fine { font-size: .65rem; color: var(--md-default-fg-color--light); }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+
+/* Current page, cards, light and dark clips */
+.md-nav__link--active, .md-nav__item .md-nav__link--active { background: color-mix(in srgb, var(--kf) 12%, transparent) !important; }
+.md-typeset .grid.cards > ul > li { background: var(--surface); border-color: var(--line); border-radius: 8px; }
+.md-typeset .hero .md-button { margin: 0 .4rem .4rem 0; }
+[data-md-color-scheme="default"] .only-dark, [data-md-color-scheme="slate"] .only-light { display: none; }
+.md-content:has(.hero) .md-content__button { display: none; }
+@media (min-width: 45em) { .md-typeset .grid.cards:has(> ul > li:nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 76.25em) { .md-typeset .hero ~ .grid.cards:has(> ul > li:nth-child(4):last-child) { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

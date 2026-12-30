@@ -2,7 +2,7 @@
 icon: lucide/tags
 ---
 
-# Docker Image Tags
+# Docker image tags
 
 Images are published to `ghcr.io/fabianwimberger/immich-convert-originals` as multi-arch images for `linux/amd64` and `linux/arm64`, built with Buildx attestations.
 

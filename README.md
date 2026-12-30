@@ -3,26 +3,23 @@
 [![CI](https://github.com/fabianwimberger/immich-convert-originals/actions/workflows/ci.yml/badge.svg)](https://github.com/fabianwimberger/immich-convert-originals/actions)
 [![codecov](https://codecov.io/gh/fabianwimberger/immich-convert-originals/branch/main/graph/badge.svg)](https://codecov.io/gh/fabianwimberger/immich-convert-originals)
 [![Docker](https://github.com/fabianwimberger/immich-convert-originals/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/fabianwimberger/immich-convert-originals/pkgs/container/immich-convert-originals)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Self-hosted web app that batch-transcodes your Immich library to JPEG XL, HEIC,
-or AVIF for images and AV1 or HEVC for videos — with a browser UI to select
-assets, run dry runs, save locally, and watch live progress. See the
-[documentation](https://fabianwimberger.github.io/immich-convert-originals/) for
-installation, formats, custom encoder arguments and troubleshooting.
+Self-hosted web app that converts the originals in your Immich library to smaller formats: JPEG XL, HEIC or AVIF for photos, AV1 or HEVC for videos.
 
-> **Disclaimer**: This is an independent, community-created project. It is **not affiliated with, endorsed by, or sponsored by Immich**. "Immich" and its associated logos are trademarks of their respective owners. Use of the name is solely for identification and compatibility purposes. Use at your own risk.
+**[Documentation](https://fabianwimberger.github.io/immich-convert-originals/)** · [Releases](https://github.com/fabianwimberger/immich-convert-originals/releases)
 
-> **Safety**: Upload mode deletes originals after conversion (recoverable from Immich's trash for 30 days) — back up first and test on a small selection. The web UI has no built-in authentication: keep it on a trusted network or behind an authenticating reverse proxy and never expose it directly to the internet. See [Security and safety](https://fabianwimberger.github.io/immich-convert-originals/guide/safety/).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.gif">
+  <img alt="The converter is started with Docker Compose, four photos are selected in the web app, a dry run lists their size before and after, and they are converted to AVIF" src="assets/demo-light.gif" width="960">
+</picture>
 
-| Desktop | Mobile |
-|---------|--------|
-| <img src="assets/screenshot-desktop.png" alt="Desktop web UI — asset browser" width="480"> | <img src="assets/screenshot-mobile.png" alt="Mobile web UI" width="220"> |
+> [!WARNING]
+> Upload mode deletes originals after conversion. They stay in Immich's trash for 30 days by default, so back up first and test on a small selection. The web UI has no login: keep it on a trusted network or behind an authenticating reverse proxy.
 
 ## Quick Start
 
-Requires Immich v3.2 or newer and Docker. The prebuilt image is multi-arch
-(`linux/amd64`, `linux/arm64`).
+You need Docker and Immich v3.2 or newer. The image runs on AMD64 and ARM64.
 
 ```bash
 mkdir -p immich-converter/data && cd immich-converter
@@ -34,26 +31,25 @@ docker run -d \
   ghcr.io/fabianwimberger/immich-convert-originals:latest
 ```
 
-Create `data/` yourself as shown: Docker creates a missing bind-mount source as
-root, and the container runs as uid 1000. Open `http://localhost:8000` and enter
-the Immich URL (including `/api`) and API key under **Settings → Connection**.
-See [Installation](https://fabianwimberger.github.io/immich-convert-originals/getting-started/install/)
-for Docker Compose, local development and first-run details.
+Open `http://localhost:8000` and enter the Immich URL (including `/api`) and an API key under **Settings → Connection**. The [installation guide](https://fabianwimberger.github.io/immich-convert-originals/getting-started/install/) lists the key permissions.
 
 ## How It Works
 
-```text
-Browse/filter -> Download -> Transcode -> Validate -> Upload -> Copy metadata -> Delete original
-                                     \-> Local mode: write to <year>/<month>, Immich untouched
+```mermaid
+flowchart LR
+    A([your library<br/>in Immich]):::ext --> B[download<br/>one original]
+    B --> C[convert<br/>and check]
+    C --> D[upload and<br/>copy metadata]
+    D --> E([original<br/>to trash]):::out
+    classDef default fill:#868d8614,stroke:#868d86
+    classDef ext stroke:#868d86,stroke-dasharray:4 3
+    classDef out fill:#c9663f66,stroke:#c9663f
 ```
 
-Outputs larger than the original are retried with stronger compression; a failed
-output is cleaned up and the original is preserved. Behavioural settings live on
-the **Settings** page with no `.env` file; deployment environment variables are
-listed in [Configuration](https://fabianwimberger.github.io/immich-convert-originals/getting-started/configuration/).
+A dry run shows what would happen and writes nothing to Immich. Local mode saves the converted files to disk instead and leaves Immich untouched.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE),
-[Licenses](https://fabianwimberger.github.io/immich-convert-originals/project/licenses/)
-and [DOCKER_LICENSES.md](DOCKER_LICENSES.md).
+MIT, see [LICENSE](LICENSE). The Docker image contains third-party software under other licenses, listed in [DOCKER_LICENSES.md](DOCKER_LICENSES.md).
+
+Independent project, not affiliated with, endorsed by or sponsored by Immich. "Immich" is a trademark of its owner, used only to say what the tool works with. Use at your own risk.
