@@ -1,0 +1,5 @@
+/* The only file that differs between projects. */
+:root {
+  --kf-strong: #953920;
+  --kf-bright: #ffa289;
+}

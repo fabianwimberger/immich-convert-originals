@@ -4,48 +4,71 @@ icon: lucide/download
 
 # Installation
 
-Requires Immich v3.2 or newer: the app pages through search results with the cursor-based search API that Immich added in v3.2.
+You need Docker and Immich v3.2 or newer. The app uses the cursor-based search API that Immich added in v3.2.
 
-## Option 1: Prebuilt Docker Image (Recommended)
+## 1. Create an API key
 
-Multi-arch image (`linux/amd64`, `linux/arm64`).
+In Immich, open **Account Settings → API Keys** and give the key these permissions:
 
-```bash
-mkdir -p immich-converter/data && cd immich-converter
-docker run -d \
-  --name immich-library-converter \
-  --restart unless-stopped \
-  -p 8000:8000 \
-  -v ./data:/app/data \
-  ghcr.io/fabianwimberger/immich-convert-originals:latest
-```
+| Permission | |
+|---|---|
+| `asset.read` | `asset.view` |
+| `asset.download` | `asset.upload` |
+| `asset.update` | `asset.copy` |
+| `asset.delete` | `album.read` |
+| `user.read` | |
 
-Create `data/` yourself as shown: Docker creates a missing bind-mount source as root, and the container runs as uid 1000.
+## 2. Start the app
 
-## Option 2: Docker Compose (Build Locally)
+=== "Docker run"
 
-```bash
-git clone https://github.com/fabianwimberger/immich-convert-originals.git
-cd immich-convert-originals
-mkdir -p data
-docker compose up -d
-```
+    ```bash
+    mkdir -p immich-converter/data && cd immich-converter # (1)!
+    docker run -d \
+      --name immich-library-converter \
+      --restart unless-stopped \
+      -p 8000:8000 \ # (2)!
+      -v ./data:/app/data \
+      ghcr.io/fabianwimberger/immich-convert-originals:latest
+    ```
 
-## Option 3: Local Development
+    1.  Create `data/` yourself. Docker creates a missing folder as root, and the container runs as uid 1000.
+    2.  If port 8000 is taken, change the first number, for example `8050:8000`.
 
-Needs `ffmpeg`, ImageMagick with the JXL and HEIC/AVIF delegates, `libjxl-tools`, and `exiftool` on the host.
+=== "Docker Compose"
 
-```bash
-uv sync --extra dev
+    Builds the image from source.
 
-FRONTEND_DIR=./frontend \
-DATABASE_PATH=./data/app.db \
-TEMP_DIR=./data/temp \
-.venv/bin/uvicorn app.main:app --app-dir backend --reload --port 8000
-```
+    ```bash
+    git clone https://github.com/fabianwimberger/immich-convert-originals.git
+    cd immich-convert-originals
+    mkdir -p data
+    docker compose up -d
+    ```
 
-## First start
+=== "Local development"
 
-Open `http://localhost:8000` afterwards and enter the Immich URL and API key under Settings → Connection. The URL must include the `/api` suffix, e.g. `https://photos.example.com/api`.
+    Needs `ffmpeg`, ImageMagick with the JXL and HEIC/AVIF delegates, `libjxl-tools` and `exiftool` on the host.
 
-If port `8000` is already in use, change the host side of the mapping, for example `-p 8050:8000`, and open `http://localhost:8050`. The container listens on port `8000`.
+    ```bash
+    uv sync --extra dev
+
+    FRONTEND_DIR=./frontend \
+    DATABASE_PATH=./data/app.db \
+    TEMP_DIR=./data/temp \
+    .venv/bin/uvicorn app.main:app --app-dir backend --reload --port 8000
+    ```
+
+## 3. Connect to Immich
+
+Open `http://localhost:8000`, go to **Settings → Connection** and enter the URL and the key. The URL must include `/api`, for example `https://photos.example.com/api`.
+
+<figure markdown="span">
+  ![Connection settings with URL and stored API key](../assets/settings-light.webp#only-light)
+  ![Connection settings with URL and stored API key](../assets/settings-dark.webp#only-dark)
+  <figcaption>Connection settings</figcaption>
+</figure>
+
+## 4. Try a dry run
+
+Select a few assets on **Browse**, press **Convert**. Keep **Dry run, preview only** checked and press **Start dry run**. Nothing in Immich changes.

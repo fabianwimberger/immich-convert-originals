@@ -7,51 +7,57 @@ repo_name = "fabianwimberger/immich-convert-originals"
 edit_uri = "edit/main/docs/"
 docs_dir = "docs"
 site_dir = "site"
+copyright = "MIT License. Made by <a href=\"https://fabianwimberger.at\">Fabian Wimberger</a>"
+extra_css = ["stylesheets/kennfarbe.css", "stylesheets/project.css"]
 
 nav = [
   { "Home" = "index.md" },
-  { "Getting started" = [
+  { "Get started" = [
     { "Installation" = "getting-started/install.md" },
-    { "Configuration" = "getting-started/configuration.md" },
     { "Docker image tags" = "getting-started/docker-tags.md" },
   ] },
   { "Guide" = [
     { "How it works" = "guide/how-it-works.md" },
+    { "Configuration" = "getting-started/configuration.md" },
     { "Image formats" = "guide/formats.md" },
     { "Custom encoder arguments" = "guide/custom-arguments.md" },
-    { "Security and safety" = "guide/safety.md" },
+    { "Safety and security" = "guide/safety.md" },
   ] },
   { "Help" = [
     { "Troubleshooting" = "help/troubleshooting.md" },
   ] },
   { "Project" = [
     { "Contributing" = "project/contributing.md" },
-    { "Security" = "project/security.md" },
     { "Licenses" = "project/licenses.md" },
+    { "Changelog" = "https://github.com/fabianwimberger/immich-convert-originals/blob/main/CHANGELOG.md" },
   ] },
-  { "Changelog" = "https://github.com/fabianwimberger/immich-convert-originals/blob/main/CHANGELOG.md" },
-  { "Releases" = "https://github.com/fabianwimberger/immich-convert-originals/releases" },
-  { "Source" = "https://github.com/fabianwimberger/immich-convert-originals" },
 ]
 
 [project.theme]
 language = "en"
+font = false
+favicon = "assets/favicon.svg"
 features = [
   "content.action.edit",
-  "content.action.view",
+  "content.code.annotate",
   "content.code.copy",
-  "content.code.select",
+  "content.tabs.link",
+  "content.tooltips",
   "navigation.footer",
   "navigation.indexes",
   "navigation.instant",
   "navigation.instant.prefetch",
-  "navigation.path",
   "navigation.sections",
+  "navigation.tabs",
+  "navigation.tabs.sticky",
   "navigation.top",
   "navigation.tracking",
   "search.highlight",
   "toc.follow",
 ]
+
+[project.theme.icon]
+logo = "lucide/refresh-cw"
 
 [[project.theme.palette]]
 media = "(prefers-color-scheme)"
@@ -61,12 +67,16 @@ toggle.name = "Switch to light mode"
 [[project.theme.palette]]
 media = "(prefers-color-scheme: light)"
 scheme = "default"
+primary = "custom"
+accent = "custom"
 toggle.icon = "lucide/sun"
 toggle.name = "Switch to dark mode"
 
 [[project.theme.palette]]
 media = "(prefers-color-scheme: dark)"
 scheme = "slate"
+primary = "custom"
+accent = "custom"
 toggle.icon = "lucide/moon"
 toggle.name = "Switch to system preference"
 
@@ -74,9 +84,24 @@ toggle.name = "Switch to system preference"
 icon = "fontawesome/brands/github"
 link = "https://github.com/fabianwimberger/immich-convert-originals"
 
+[project.plugins.search]
+[project.plugins.glightbox]
+
 [project.markdown_extensions]
+abbr = {}
 admonition = {}
+attr_list = {}
+def_list = {}
+md_in_html = {}
+tables = {}
 toc.permalink = true
+pymdownx.blocks.caption = {}
+pymdownx.details = {}
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.snippets = {}
+pymdownx.tabbed.alternate_style = true
+pymdownx.tabbed.combine_header_slug = true
 pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
 pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
 pymdownx.highlight.anchor_linenums = true
