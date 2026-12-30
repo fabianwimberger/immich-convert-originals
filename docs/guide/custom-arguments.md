@@ -2,7 +2,7 @@
 icon: lucide/sliders-horizontal
 ---
 
-# Custom Encoder Arguments
+# Custom encoder arguments
 
 Encoder-specific extra arguments live under Settings → Images → Advanced image settings (Extra cjxl arguments and Extra ImageMagick arguments) and Settings → Videos → Advanced video settings (Extra ffmpeg arguments). The text is split with shell-style quoting (`-set comment 'a b'`) and appended to the command the app builds, so the built-in flags always stay. It is never run through a shell.
 

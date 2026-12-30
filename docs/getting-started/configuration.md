@@ -4,7 +4,7 @@ icon: lucide/settings
 
 # Configuration
 
-Everything behavioral — Immich connection, encoding defaults, filters, output mode — is configured from the **Settings** page in the web UI, no restart required. Settings are grouped into tabs:
+The Immich connection, encoding defaults, filters and output mode are set on the **Settings** page. No restart or `.env` file is needed.
 
 | Tab | Contents |
 |-----|----------|
@@ -14,7 +14,9 @@ Everything behavioral — Immich connection, encoding defaults, filters, output 
 | Videos | Target video codec, CRF, dimension, audio bitrate, and the top-level **Convert live photo videos** checkbox (on by default, lossy); **Advanced video settings** holds presets, retry values, and extra ffmpeg arguments |
 | Output & safety | Upload vs local output, local output directory, keep-originals, external library assets, larger-output retry behavior, and concurrency |
 
-The only environment variables the app reads are infrastructure that has to exist before the database is reachable, and none of them need to be set for a normal install:
+## Environment variables
+
+All of them are optional.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
@@ -22,5 +24,7 @@ The only environment variables the app reads are infrastructure that has to exis
 | `TEMP_DIR` | Scratch directory for in-flight downloads/transcodes | `/app/temp` |
 | `LOG_LEVEL` | Log verbosity | `INFO` |
 | `CORS_ORIGINS` | Comma-separated origins allowed to call the API | `http://localhost:8000,http://127.0.0.1:8000` |
+
+## Extra encoder arguments
 
 See [Custom encoder arguments](../guide/custom-arguments.md) for the extra-arguments fields under Settings → Images → Advanced image settings and Settings → Videos → Advanced video settings.
