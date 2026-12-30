@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.13.1] - 2026-12-30
+
+The "Format guidance" link on the Settings page opens the right page again.
+
+### Fixes
+
+- "Format guidance" links to the image formats page of the documentation. The README section it pointed to no longer exists.
+
+### Documentation & Links
+
+- [README](https://github.com/fabianwimberger/immich-convert-originals#readme)
+- [Documentation](https://fabianwimberger.github.io/immich-convert-originals/)
+- [Full changelog](https://github.com/fabianwimberger/immich-convert-originals/compare/v2.13.0...v2.13.1)
+
 ## [v2.13.0] - 2026-12-29
 
 The Settings page is redesigned, deployment security is hardened, and the documentation site is published.
